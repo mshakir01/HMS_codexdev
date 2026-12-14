@@ -9,6 +9,7 @@ export const LIMITS = {
   doctor: { max: 1024 * 1024, types: ['image/png', 'image/jpeg', 'image/webp'] },
   signature: { max: 300 * 1024, types: ['image/png', 'image/jpeg', 'image/webp'] },
   patient: { max: 1024 * 1024, types: ['image/png', 'image/jpeg', 'image/webp'] },
+  staff: { max: 1024 * 1024, types: ['image/png', 'image/jpeg', 'image/webp'] },
   radiology: { max: 8 * 1024 * 1024, types: ['image/png', 'image/jpeg', 'image/webp'] },
   document: { max: 5 * 1024 * 1024, types: ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] },
 };

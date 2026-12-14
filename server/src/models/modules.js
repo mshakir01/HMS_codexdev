@@ -132,7 +132,9 @@ export const RadiologyOrder = model('RadiologyOrder', radOrderSchema);
 
 /* ======================= Phase 4: Billing ======================= */
 export const BILL_KINDS = ['consultation', 'lab', 'radiology', 'pharmacy', 'room', 'procedure', 'ot', 'emergency', 'other'];
-export const PAY_METHODS_ALL = ['Cash', 'Card', 'JazzCash / Easypaisa', 'Bank transfer', 'Panel / insurance', 'Advance deposit'];
+export const PAY_METHODS_ALL = ['Cash', 'Card', 'JazzCash / Easypaisa', 'JazzCash', 'Easypaisa', 'Bank transfer', 'Panel / insurance', 'Advance deposit'];
+/** How a pharmacy counter sale can be paid. */
+export const POS_METHODS = ['Cash', 'Card', 'JazzCash', 'Easypaisa'];
 const panelSchema = new Schema({ clinic: clinicRef(), name: str(100, { required: true }), kind: { type: String, enum: ['Insurance', 'Company', 'Welfare', 'Other'], default: 'Company' }, discountPercent: { type: Number, min: 0, max: 100, default: 0 }, contact: str(200), active: { type: Boolean, default: true } }, opts);
 export const Panel = model('Panel', panelSchema);
 
@@ -226,20 +228,27 @@ const itemSchema = new Schema(
   {
     clinic: clinicRef(),
     store: { type: String, enum: ['pharmacy', 'general'], default: 'pharmacy' }, // general = consumables, lab and ward supplies
-    name: str(120, { required: true }),
+    name: str(120, { required: true }), // brand name
     generic: str(120),
+    manufacturer: str(120), // company
     strength: str(40),
-    form: { type: String, enum: ITEM_FORMS, default: 'Tablet' },
-    category: str(60),
+    form: { type: String, enum: ITEM_FORMS, default: 'Tablet' }, // tablet, syrup, injection…
+    category: str(60), // e.g. Antibiotic, Analgesic
     unit: str(20, { default: 'unit' }), // what one quantity means: tablet, bottle, box…
-    salePrice: money(),
-    reorderLevel: { type: Number, min: 0, default: 10 },
+    packSize: { type: Number, min: 1, default: 1 }, // units in one pack, e.g. 10 tablets a strip
+    purchasePrice: money(), // usual cost per unit; each batch keeps its own cost too
+    salePrice: money(), // per unit
+    discountLimit: { type: Number, min: 0, max: 100, default: 0 }, // highest discount a pharmacist may give, in %
+    reorderLevel: { type: Number, min: 0, default: 10 }, // minimum stock: below this it's "low"
     barcode: str(40),
+    rack: str(40), // shelf / rack location
     active: { type: Boolean, default: true },
   },
   opts,
 );
 itemSchema.index({ clinic: 1, store: 1, name: 1 });
+itemSchema.index({ clinic: 1, store: 1, generic: 1 });
+itemSchema.index({ clinic: 1, barcode: 1 });
 export const Item = model('Item', itemSchema);
 
 const batchSchema = new Schema(
@@ -259,7 +268,7 @@ const batchSchema = new Schema(
 batchSchema.index({ clinic: 1, item: 1, expiry: 1 });
 export const Batch = model('Batch', batchSchema);
 
-const supplierSchema = new Schema({ clinic: clinicRef(), name: str(120, { required: true }), phone: str(20), contact: str(80), address: str(200), active: { type: Boolean, default: true } }, opts);
+const supplierSchema = new Schema({ clinic: clinicRef(), name: str(120, { required: true }), phone: str(20), email: str(120), contact: str(80), address: str(200), ntn: str(40), openingBalance: money(), active: { type: Boolean, default: true } }, opts);
 export const Supplier = model('Supplier', supplierSchema);
 
 const receiptSchema = new Schema(
@@ -269,8 +278,10 @@ const receiptSchema = new Schema(
     supplier: id('Supplier'),
     supplierName: String,
     supplierInvoice: str(40),
+    purchaseOrder: id('PurchaseOrder'),
     lines: { type: [sub({ item: id('Item'), name: String, batchNo: String, expiry: String, qty: Number, costPrice: Number })], default: [] },
     total: money(),
+    paid: money(), // paid on receipt; the rest is owed to the supplier
     byName: String,
     date: { ...ymd(), required: true },
   },
@@ -284,7 +295,7 @@ const moveSchema = new Schema(
     item: id('Item', true),
     batch: id('Batch'),
     qty: { type: Number, required: true }, // + in, − out
-    kind: { type: String, enum: ['receive', 'sale', 'dispense', 'return', 'adjust', 'issue', 'expired'], required: true },
+    kind: { type: String, enum: ['receive', 'sale', 'dispense', 'return', 'adjust', 'issue', 'expired', 'damaged', 'lost', 'purchase_return'], required: true },
     ref: String,
     note: str(200),
     byName: String,
@@ -302,19 +313,100 @@ const saleSchema = new Schema(
     customerName: str(80),
     encounter: id('Encounter'), // when dispensing a prescription
     admission: id('Admission'),
-    items: { type: [sub({ item: id('Item'), name: String, batch: id('Batch'), batchNo: String, expiry: String, qty: Number, unitPrice: Number, amount: Number, returned: { type: Number, default: 0 } })], default: [] },
+    customerPhone: str(20), // walk-in's number, for a WhatsApp receipt
+    items: { type: [sub({ item: id('Item'), name: String, batch: id('Batch'), batchNo: String, expiry: String, qty: Number, unitPrice: Number, costPrice: Number, amount: Number, returned: { type: Number, default: 0 } })], default: [] },
     subtotal: money(),
     discount: money(),
     total: money(),
+    refunded: money(),
+    method: str(30), // how it was paid at the counter
+    tendered: money(), // cash handed over
     invoice: id('Invoice'),
     status: { type: String, enum: ['completed', 'returned', 'partly_returned'], default: 'completed' },
+    byId: id('User'),
     byName: String,
     date: { ...ymd(), required: true },
   },
   opts,
 );
 saleSchema.index({ clinic: 1, ref: 1 }, { unique: true });
+saleSchema.index({ clinic: 1, date: 1 });
 export const Sale = model('Sale', saleSchema);
+
+/** Purchase order to a supplier: ordered → (partly) received → closed. */
+const poSchema = new Schema(
+  {
+    clinic: clinicRef(),
+    store: { type: String, enum: ['pharmacy', 'general'], default: 'pharmacy' },
+    ref: { type: String, required: true }, // PO-1001
+    supplier: id('Supplier', true),
+    supplierName: String,
+    lines: { type: [sub({ item: id('Item'), name: String, qty: Number, costPrice: Number, received: { type: Number, default: 0 } })], default: [] },
+    total: money(),
+    status: { type: String, enum: ['ordered', 'partly_received', 'received', 'cancelled'], default: 'ordered' },
+    expected: ymd(),
+    note: str(300),
+    byName: String,
+    date: { ...ymd(), required: true },
+  },
+  opts,
+);
+export const PurchaseOrder = model('PurchaseOrder', poSchema);
+
+/**
+ * Supplier account: purchase invoices raise what is owed, payments and purchase returns lower it.
+ * Balance = opening balance + invoices − payments − returns.
+ */
+const supplierTxnSchema = new Schema(
+  {
+    clinic: clinicRef(),
+    supplier: id('Supplier', true),
+    kind: { type: String, enum: ['invoice', 'payment', 'return'], required: true },
+    amount: money({ required: true }),
+    ref: String, // GRN-…, PR-…, SP-…
+    method: str(30),
+    note: str(200),
+    byName: String,
+    date: { ...ymd(), required: true },
+  },
+  opts,
+);
+supplierTxnSchema.index({ clinic: 1, supplier: 1, createdAt: -1 });
+export const SupplierTxn = model('SupplierTxn', supplierTxnSchema);
+
+/** Purchase return: stock sent back to the supplier from given batches. */
+const purchaseReturnSchema = new Schema(
+  {
+    clinic: clinicRef(),
+    ref: { type: String, required: true }, // PR-1001
+    supplier: id('Supplier', true),
+    supplierName: String,
+    lines: { type: [sub({ item: id('Item'), name: String, batch: id('Batch'), batchNo: String, expiry: String, qty: Number, costPrice: Number })], default: [] },
+    total: money(),
+    reason: str(200),
+    byName: String,
+    date: { ...ymd(), required: true },
+  },
+  opts,
+);
+export const PurchaseReturn = model('PurchaseReturn', purchaseReturnSchema);
+
+/** A counter bill put on hold, to finish later. Deleted when resumed or completed. */
+const heldSchema = new Schema(
+  {
+    clinic: clinicRef(),
+    label: str(80),
+    patient: id('Patient'),
+    customerName: str(80),
+    customerPhone: str(20),
+    encounter: id('Encounter'),
+    items: { type: [sub({ item: id('Item'), qty: Number, unitPrice: Number })], default: [] },
+    discount: money(),
+    byName: String,
+  },
+  opts,
+);
+export const HeldBill = model('HeldBill', heldSchema);
 
 /* ======================= Phase 6: IPD ======================= */
 const wardSchema = new Schema({ clinic: clinicRef(), name: str(60, { required: true }), kind: { type: String, enum: ['General', 'Semi-private', 'Private', 'ICU', 'Nursery', 'Emergency'], default: 'General' }, dailyRate: money(), active: { type: Boolean, default: true } }, opts);
@@ -447,4 +539,4 @@ payrollSchema.index({ clinic: 1, month: 1 }, { unique: true });
 export const Payroll = model('Payroll', payrollSchema);
 
 /** Every model above, for the clinic-scoped data layer. */
-export const MODULE_MODELS = { LabTest, LabOrder, RadiologyExam, RadiologyOrder, Panel, Invoice, Deposit, CashSession, Item, Batch, Supplier, StockReceipt, StockMove, Sale, Ward, Bed, Admission, Notification, PortalOtp, OtBooking, ErVisit, Expense, Employee, Attendance, Payroll };
+export const MODULE_MODELS = { LabTest, LabOrder, RadiologyExam, RadiologyOrder, Panel, Invoice, Deposit, CashSession, Item, Batch, Supplier, StockReceipt, StockMove, Sale, PurchaseOrder, SupplierTxn, PurchaseReturn, HeldBill, Ward, Bed, Admission, Notification, PortalOtp, OtBooking, ErVisit, Expense, Employee, Attendance, Payroll };

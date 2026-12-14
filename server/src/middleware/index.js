@@ -17,10 +17,16 @@ export const PORTALS = {
 };
 
 /** The token carries the role and clinic id; both are checked against the database on every request. */
-export function issueSession(res, user, portal = 'clinic') {
+/**
+ * "Remember me": the session lasts 14 days and survives closing the browser. Without it the
+ * cookie ends with the browser session and the token after the portal's normal hours.
+ */
+export const REMEMBER_DAYS = 14;
+export function issueSession(res, user, portal = 'clinic', { remember = false } = {}) {
   const p = PORTALS[portal];
-  const token = jwt.sign({ sub: String(user._id), role: user.role, clinic: user.clinic ? String(user.clinic) : null, portal }, config.JWT_SECRET, { expiresIn: `${p.hours()}h` });
-  res.cookie(p.cookie, token, { httpOnly: true, sameSite: 'lax', secure: config.isProd, maxAge: p.hours() * 3600 * 1000, path: '/' });
+  const hours = remember ? REMEMBER_DAYS * 24 : p.hours();
+  const token = jwt.sign({ sub: String(user._id), role: user.role, clinic: user.clinic ? String(user.clinic) : null, portal, ...(remember ? { rem: 1 } : {}) }, config.JWT_SECRET, { expiresIn: `${hours}h` });
+  res.cookie(p.cookie, token, { httpOnly: true, sameSite: 'lax', secure: config.isProd, ...(remember ? { maxAge: hours * 3600 * 1000 } : {}), path: '/' });
 }
 
 export function clearSession(res, portal = 'clinic') {
@@ -39,12 +45,12 @@ async function sessionUser(req, portal) {
   }
   if (payload.portal !== portal) return null;
   const user = await User.findById(payload.sub).lean();
-  if (!user || !user.active) return { removed: true };
+  if (!user || !user.active || user.deletedAt) return { removed: true };
   // Never trust the token alone: role and clinic must still match the account.
   if (user.role !== payload.role || String(user.clinic ?? '') !== String(payload.clinic ?? '')) return { changed: true };
   // A password change or reset ends sessions that started before it.
   if (user.passwordChangedAt && (payload.iat ?? 0) * 1000 < new Date(user.passwordChangedAt).getTime() - 1000) return { changed: true };
-  return { user };
+  return { user, remembered: Boolean(payload.rem) };
 }
 
 /** While a temporary password is in use, only these are allowed. */
@@ -74,10 +80,11 @@ export async function requireClinicAuth(req, _res, next) {
     if (s.expired) throw new HttpError(401, 'Your session has ended. Please sign in again.', { code: 'signin' });
     if (s.removed || s.changed) throw new HttpError(401, 'Your access has changed. Please sign in again.', { code: 'signin' });
     const { user } = s;
+    req.remembered = s.remembered;
     if (!CLINIC_ROLES.includes(user.role) || !user.clinic) throw new HttpError(403, 'Clinic pages are for clinic accounts only.', { code: 'wrong_portal' });
     const { clinic } = await attachClinic(req, user.clinic);
     if (clinic.status === 'deleted') throw new HttpError(401, 'This clinic is closed.', { code: 'signin' });
-    if (clinic.status !== 'active') throw new HttpError(403, 'Your account is suspended. Please contact support.', { code: 'suspended' });
+    if (clinic.status !== 'active') throw new HttpError(403, 'This clinic is suspended. Please contact support.', { code: 'suspended' });
     if (req.site && String(req.site.clinic._id) !== req.clinicId) throw new HttpError(403, 'This account belongs to another clinic.', { code: 'other_clinic' });
     // A temporary password must be changed before anything else.
     if (user.mustChangePassword && !MUST_CHANGE_ALLOWED.has(req.originalUrl.split('?')[0])) throw new HttpError(403, 'Change your temporary password first.', { code: 'password_change' });
@@ -106,6 +113,7 @@ export async function requireSuperAdminAuth(req, _res, next) {
   try {
     const s = await sessionUser(req, 'platform');
     if (s?.user?.role === SUPER_ADMIN) {
+      req.remembered = s.remembered;
       if (s.user.mustChangePassword && !MUST_CHANGE_ALLOWED.has(req.originalUrl.split('?')[0])) return next(new HttpError(403, 'Change your temporary password first.', { code: 'password_change' }));
       req.user = { id: String(s.user._id), name: s.user.name, email: s.user.email, role: SUPER_ADMIN, roleLabel: ROLE_LABELS.super_admin, mustChangePassword: s.user.mustChangePassword };
       return next();

@@ -31,8 +31,8 @@ export function AuthProvider({ base = '/auth', children }) {
     window.addEventListener('hms:signed-out', onOut);
     return () => window.removeEventListener('hms:signed-out', onOut);
   }, [refresh]);
-  const login = async (email, password) => {
-    await api.post(`${base}/login`, { email, password });
+  const login = async (email, password, remember = false) => {
+    await api.post(`${base}/login`, { email, password, remember });
     setNotice('');
     return refresh();
   };

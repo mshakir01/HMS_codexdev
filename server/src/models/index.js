@@ -24,13 +24,21 @@ const userSchema = new Schema(
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 120 }, // unique platform-wide
     passwordHash: { type: String, required: true, select: false },
     role: { type: String, enum: ROLES, default: 'receptionist', index: true },
+    phone: { type: String, trim: true, maxlength: 20 },
+    photo: { type: Schema.Types.ObjectId, ref: 'Asset' }, // private (kind 'staff'), served to signed-in staff only
+    // The clinic's Primary Clinic Admin: made by the Super Admin with the clinic, and only the
+    // Super Admin can change, reset, disable or replace it (see services/primary-admin.js).
+    isPrimaryAdmin: { type: Boolean, default: false },
     active: { type: Boolean, default: true },
+    deletedAt: Date, // soft delete: hidden from the staff list and cannot sign in; history kept
     lastSignInAt: Date,
     mustChangePassword: { type: Boolean, default: false },
     passwordChangedAt: Date, // sessions issued before this are refused (password change or reset)
   },
   opts,
 );
+// One Primary Clinic Admin per clinic, enforced by the database as well as the API.
+userSchema.index({ clinic: 1 }, { unique: true, partialFilterExpression: { isPrimaryAdmin: true }, name: 'one_primary_admin_per_clinic' });
 export const User = model('User', userSchema);
 
 /* ---------- Doctor ---------- */

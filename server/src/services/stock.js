@@ -59,8 +59,8 @@ export async function putBack(req, itemId, batchId, qty, { kind = 'return', ref,
 }
 
 /** Stock summary per item: on hand (unexpired), expired, nearest expiry, low and expiring flags. */
-export function summarise(items, batches, today) {
-  const soon = addDays(today, 90);
+export function summarise(items, batches, today, soonDays = 90) {
+  const soon = addDays(today, soonDays);
   return items.map((it) => {
     const mine = batches.filter((b) => String(b.item) === String(it._id) && b.qty > 0);
     const good = mine.filter((b) => b.expiry >= today);

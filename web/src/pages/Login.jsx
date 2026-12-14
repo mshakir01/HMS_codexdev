@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../lib/context.jsx';
 import { api, clinicOverride } from '../lib/api.js';
 import { Field } from '../components/ui.jsx';
+import { PasswordInput } from '../components/PasswordInput.jsx';
 import { applyBrand, DEFAULT_BRAND } from '../theme/theme.js';
 import { initials } from '../lib/format.js';
 
@@ -13,6 +14,14 @@ export function Login() {
   const { login, notice } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [remember, setRemember] = useState(() => {
+    try {
+      return localStorage.getItem('hms-remember') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [forgot, setForgot] = useState(false);
   const [error, setError] = useState(notice || '');
   useEffect(() => setError(notice || ''), [notice]);
   const [busy, setBusy] = useState(false);
@@ -37,7 +46,12 @@ export function Login() {
     setBusy(true);
     setError('');
     try {
-      await login(email, password);
+      try {
+        localStorage.setItem('hms-remember', remember ? '1' : '0');
+      } catch {
+        /* private mode */
+      }
+      await login(email, password, remember);
     } catch (err) {
       setError(err.message);
       setBusy(false);
@@ -75,16 +89,37 @@ export function Login() {
         <h1 style={{ fontSize: 32 }}>Sign in</h1>
         <p style={{ margin: 0 }}>{site ? `For ${name} staff only. Patient details are confidential.` : 'For clinic admins and staff. Use your clinic’s own address if you have one.'}</p>
         <Field label="Email">{(p) => <input {...p} className="in" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />}</Field>
-        <Field label="Password">{(p) => <input {...p} className="in" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
+        <Field label="Password">{(p) => <PasswordInput {...p} value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>
+        <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <label className="check">
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+            Remember me for 14 days
+          </label>
+          <button type="button" className="linkish" aria-expanded={forgot} onClick={() => setForgot((f) => !f)}>
+            Forgot password?
+          </button>
+        </div>
+        {forgot && (
+          <div className="banner" role="status">
+            Ask your clinic admin to reset your password from <b>Staff management</b>. If you are the clinic’s main admin, contact the platform owner (support).
+          </div>
+        )}
         {error && (
           <div className="banner err" role="alert">
             {error}
           </div>
         )}
-        <button className="btn pri" style={{ height: 48 }} disabled={busy}>
-          {busy ? 'Signing in…' : 'Sign in'}
+        <button className="btn pri" style={{ height: 48 }} disabled={busy} aria-busy={busy}>
+          {busy ? (
+            <>
+              <span className="spin" aria-hidden="true" />
+              Signing in…
+            </>
+          ) : (
+            'Sign in'
+          )}
         </button>
-        <p className="note">Forgot your password? Ask your clinic admin to reset it.</p>
+        {remember && <p className="note">Only tick “Remember me” on your own device.</p>}
         {site && clinicOverride() && (
           <p className="note">
             Not {name}?{' '}

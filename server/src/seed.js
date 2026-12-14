@@ -3,6 +3,8 @@
  *   npm run seed            → super admin + sample clinics (only if there are no clinics yet)
  *   npm run seed -- --admin → super admin only (use this on production)
  *   npm run seed -- --reset → wipe and reseed sample data (development only!)
+ *   npm run seed -- --reset-owner → set the Super Admin's password to SUPER_ADMIN_PASSWORD
+ *     (the platform owner's "forgot password"; signs out their open sessions)
  */
 import bcrypt from 'bcryptjs';
 import { config } from './config.js';
@@ -30,6 +32,17 @@ if (!(await User.exists({ role: 'super_admin' }))) {
   if (!superEmail || !config.SUPER_ADMIN_PASSWORD) throw new Error('Set SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD (12+ characters) in .env');
   await User.create({ name: 'Platform Owner', email: superEmail, role: 'super_admin', passwordHash: await bcrypt.hash(config.SUPER_ADMIN_PASSWORD, 12) });
   console.log(`Super admin created: ${superEmail}`);
+}
+if (args.has('--reset-owner')) {
+  const { passwordProblem } = await import('./lib/password.js');
+  const pw = config.SUPER_ADMIN_PASSWORD;
+  const problem = !pw ? 'Set SUPER_ADMIN_PASSWORD first' : pw.length < 12 ? 'SUPER_ADMIN_PASSWORD needs 12+ characters' : passwordProblem(pw);
+  if (problem) throw new Error(problem);
+  const r = await User.updateOne({ role: 'super_admin' }, { $set: { passwordHash: await bcrypt.hash(pw, 12), passwordChangedAt: new Date(), mustChangePassword: false, active: true } });
+  await Activity.create({ actorName: 'Server', action: 'auth.password', label: 'Super Admin password reset from the server', category: 'Sign-in' });
+  console.log(r.modifiedCount ? 'Super Admin password reset.' : 'No Super Admin found.');
+  await disconnectDb();
+  process.exit(0);
 }
 if (args.has('--admin')) {
   await disconnectDb();

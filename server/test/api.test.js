@@ -160,22 +160,31 @@ describe('Auth and the two portals', () => {
   });
   test('AUTH-06 an account signs in only on its own clinic address', async () => {
     const r = await client('beta').post('/api/auth/login', { email: 'admin@alpha.test', password: PW });
-    assert.equal(r.status, 401);
+    assert.equal(r.status, 403);
+    assert.equal(r.data.code, 'other_clinic', 'the real owner is told why');
+    const guess = await client('beta').post('/api/auth/login', { email: 'admin@alpha.test', password: 'Wrong-pass-1' });
+    assert.equal(guess.status, 401, 'a wrong password learns nothing');
+    assert.equal(guess.data.error, 'Wrong email or password');
   });
-  test('AUTH-07 a disabled account cannot sign in', async () => {
+  test('AUTH-07 a disabled account cannot sign in, and is told so only with the right password', async () => {
     await M.User.updateOne({ email: 'lab@beta.test' }, { $set: { active: false } });
-    assert.equal((await client().post('/api/auth/login', { email: 'lab@beta.test', password: PW })).status, 401);
+    const r = await client().post('/api/auth/login', { email: 'lab@beta.test', password: PW });
+    assert.equal(r.status, 403);
+    assert.equal(r.data.code, 'disabled');
+    assert.match(r.data.error, /disabled/);
+    assert.equal((await client().post('/api/auth/login', { email: 'lab@beta.test', password: 'Wrong-pass-1' })).status, 401);
     await M.User.updateOne({ email: 'lab@beta.test' }, { $set: { active: true } });
   });
   test('AUTH-09 a password reset by the admin ends the person’s open sessions', async () => {
     const r = await signIn('rec@beta.test');
     const a = await signIn('admin@beta.test');
     await new Promise((res) => setTimeout(res, 1100)); // sessions are compared to the second
-    const reset = await a.post(`/api/staff/${ids.B.users[1]._id}/reset-password`);
+    const reset = await a.post(`/api/staff/${ids.B.users[1]._id}/reset-password`, { password: 'Temp-pass-42' });
     assert.equal(reset.status, 200);
+    assert.ok(!JSON.stringify(reset.data).includes('Temp-pass-42'), 'the password is never sent back');
     assert.equal((await r.get('/api/auth/me')).status, 401);
-    const again = await signIn('rec@beta.test', reset.data.temporaryPassword);
-    await again.post('/api/auth/password', { current: reset.data.temporaryPassword, next: PW, repeat: PW });
+    const again = await signIn('rec@beta.test', 'Temp-pass-42');
+    await again.post('/api/auth/password', { current: 'Temp-pass-42', next: PW, repeat: PW });
   });
   test('AUTH-08 sign-out ends the session', async () => {
     const a = await signIn('admin@alpha.test');
@@ -199,16 +208,18 @@ describe('Super Admin routes', () => {
   });
   test('SA-03 create clinic → its admin signs in → clinic starts empty with default branding', async () => {
     const s = await signInSuper();
-    const r = await s.post('/api/super-admin/clinics', { name: 'Gamma Clinic', slug: 'gamma', adminName: 'Gamma Admin', adminEmail: 'admin@gamma.test' });
+    const r = await s.post('/api/super-admin/clinics', { name: 'Gamma Clinic', slug: 'gamma', adminName: 'Gamma Admin', adminEmail: 'admin@gamma.test', adminPassword: 'Gamma-temp-1' });
     assert.equal(r.status, 201);
-    const g = await signIn('admin@gamma.test', r.data.temporaryPassword);
+    assert.equal(r.data.admin.isPrimaryAdmin, true);
+    assert.ok(!('temporaryPassword' in r.data));
+    const g = await signIn('admin@gamma.test', 'Gamma-temp-1');
     const me = await g.get('/api/auth/me');
     assert.equal(me.data.user.mustChangePassword, true);
     assert.equal(me.data.brand.colors.primary, '#082F6B');
     const blocked = await g.get('/api/patients');
     assert.equal(blocked.status, 403, 'temporary password must be changed first');
     assert.equal(blocked.data.code, 'password_change');
-    assert.equal((await g.post('/api/auth/password', { current: r.data.temporaryPassword, next: 'Gamma-New-Pass-1', repeat: 'Gamma-New-Pass-1' })).status, 200);
+    assert.equal((await g.post('/api/auth/password', { current: 'Gamma-temp-1', next: 'Gamma-New-Pass-1', repeat: 'Gamma-New-Pass-1' })).status, 200);
     assert.equal((await g.get('/api/patients')).data.total, 0, 'this session keeps working after the change');
     const brand = await g.put('/api/settings/branding', { primary: '#0E6E6E', secondary: '#083D3D', accent: '#F59E0B', mode: 'light' });
     assert.equal(brand.status, 200);
@@ -217,8 +228,8 @@ describe('Super Admin routes', () => {
   });
   test('SA-04 slug rules: reserved and duplicate addresses are refused', async () => {
     const s = await signInSuper();
-    assert.equal((await s.post('/api/super-admin/clinics', { name: 'X', slug: 'admin', adminName: 'A B', adminEmail: 'x1@x.test' })).status, 400);
-    assert.equal((await s.post('/api/super-admin/clinics', { name: 'Xx', slug: 'alpha', adminName: 'A B', adminEmail: 'x2@x.test' })).status, 409);
+    assert.equal((await s.post('/api/super-admin/clinics', { name: 'X', slug: 'admin', adminName: 'A B', adminEmail: 'x1@x.test', adminPassword: 'Temp-pass-1' })).status, 400);
+    assert.equal((await s.post('/api/super-admin/clinics', { name: 'Xx', slug: 'alpha', adminName: 'A B', adminEmail: 'x2@x.test', adminPassword: 'Temp-pass-1' })).status, 409);
   });
   test('SA-05 suspend → clinic cannot sign in, gets the suspended message, website offline; activate restores', async () => {
     const s = await signInSuper();
@@ -227,7 +238,8 @@ describe('Super Admin routes', () => {
     await s.post(`/api/super-admin/clinics/${id}/status`, { status: 'suspended', reason: 'Test' });
     const r = await client().post('/api/auth/login', { email: 'admin@beta.test', password: PW });
     assert.equal(r.status, 403);
-    assert.equal(r.data.error, 'Your account is suspended. Please contact support.');
+    assert.equal(r.data.error, 'This clinic is suspended. Please contact support.');
+    assert.equal(r.data.code, 'suspended');
     assert.equal((await b.get('/api/auth/me')).status, 403, 'an open session is cut off too');
     assert.equal((await client('beta').get('/api/public/site')).status, 503);
     await s.post(`/api/super-admin/clinics/${id}/status`, { status: 'active' });
@@ -235,14 +247,14 @@ describe('Super Admin routes', () => {
   });
   test('SA-07 deleting a clinic closes it but keeps its medical records', async () => {
     const s = await signInSuper();
-    const r = await s.post('/api/super-admin/clinics', { name: 'Delta Clinic', slug: 'delta', adminName: 'Delta Admin', adminEmail: 'admin@delta.test' });
+    const r = await s.post('/api/super-admin/clinics', { name: 'Delta Clinic', slug: 'delta', adminName: 'Delta Admin', adminEmail: 'admin@delta.test', adminPassword: 'Delta-temp-1' });
     const cid = r.data.clinic.id;
     await M.Patient.create({ clinic: cid, name: 'Kept Patient', phone: '03005550000' });
     assert.equal((await s.del(`/api/super-admin/clinics/${cid}`, { confirm: 'wrong' })).status, 400);
     assert.equal((await s.del(`/api/super-admin/clinics/${cid}`, { confirm: 'delta' })).status, 200);
     assert.equal(await M.Patient.countDocuments({ clinic: cid }), 1, 'patient record kept');
     assert.ok(!(await s.get('/api/super-admin/clinics')).data.some((c) => c.id === cid), 'hidden from the list');
-    assert.equal((await client().post('/api/auth/login', { email: 'admin@delta.test', password: r.data.temporaryPassword })).status, 401, 'accounts stop working');
+    assert.equal((await client().post('/api/auth/login', { email: 'admin@delta.test', password: 'Delta-temp-1' })).status, 403, 'accounts stop working');
     assert.equal((await client('delta').get('/api/public/site')).status, 404, 'address is freed');
   });
   test('SA-06 modules are set by the super admin only; switching one off blocks it at once', async () => {
@@ -746,12 +758,16 @@ describe('Phase 4: billing', () => {
 describe('Phase 5: pharmacy and inventory', () => {
   test('P5-01 receive stock; expired batch refused; stock and alerts', async () => {
     const ph = await signIn('pharm@alpha.test');
-    const it = await ph.post('/api/pharmacy/items', { name: 'Paracetamol', strength: '500 mg', form: 'Tablet', unit: 'tablet', salePrice: 2, reorderLevel: 50 });
+    const ad = await signIn('admin@alpha.test');
+    assert.equal((await ph.post('/api/pharmacy/items', { name: 'Brufen', form: 'Tablet', salePrice: 5 })).status, 403, 'prices and new medicines are the clinic admin’s');
+    const it = await ad.post('/api/pharmacy/items', { name: 'Paracetamol', strength: '500 mg', form: 'Tablet', unit: 'tablet', salePrice: 2, reorderLevel: 50 });
     assert.equal(it.status, 201, JSON.stringify(it.data));
     ids.para = it.data.id;
-    const sup = await ph.post('/api/pharmacy/suppliers', { name: 'Muller & Phipps' });
-    assert.equal((await ph.post('/api/pharmacy/receipts', { supplierId: sup.data.id, lines: [{ itemId: ids.para, batchNo: 'OLD1', expiry: '2020-01-01', qty: 10, costPrice: 1 }] })).status, 400, 'expired batch refused');
-    const g = await ph.post('/api/pharmacy/receipts', { supplierId: sup.data.id, supplierInvoice: 'MP-7781', lines: [{ itemId: ids.para, batchNo: 'B-LATE', expiry: '2031-06-01', qty: 100, costPrice: 1 }, { itemId: ids.para, batchNo: 'B-SOON', expiry: '2030-01-01', qty: 20, costPrice: 1.2 }] });
+    assert.equal((await ph.post('/api/pharmacy/suppliers', { name: 'Someone' })).status, 403, 'purchases are the clinic admin’s');
+    const sup = await ad.post('/api/pharmacy/suppliers', { name: 'Muller & Phipps' });
+    ids.supplier = sup.data.id;
+    assert.equal((await ad.post('/api/pharmacy/receipts', { supplierId: sup.data.id, lines: [{ itemId: ids.para, batchNo: 'OLD1', expiry: '2020-01-01', qty: 10, costPrice: 1 }] })).status, 400, 'expired batch refused');
+    const g = await ad.post('/api/pharmacy/receipts', { supplierId: sup.data.id, supplierInvoice: 'MP-7781', lines: [{ itemId: ids.para, batchNo: 'B-LATE', expiry: '2031-06-01', qty: 100, costPrice: 1 }, { itemId: ids.para, batchNo: 'B-SOON', expiry: '2030-01-01', qty: 20, costPrice: 1.2 }] });
     assert.equal(g.status, 201, JSON.stringify(g.data));
     const list = await ph.get('/api/pharmacy/items');
     const p = list.data.items.find((x) => x.id === ids.para);
@@ -1099,5 +1115,304 @@ describe('Hosting', () => {
     assert.equal((await c.get('/api/domain-check?domain=alpha.clinics.test')).status, 200, 'a clinic');
     assert.equal((await c.get('/api/domain-check?domain=nobody.clinics.test')).status, 404, 'unknown clinic');
     assert.equal((await c.get('/api/domain-check?domain=evil.example')).status, 404, 'foreign domain');
+  });
+});
+
+/* ---------------- Staff accounts, passwords and the Primary Clinic Admin ---------------- */
+describe('Staff management and passwords', () => {
+  test('PW-01 password rules; a new staff member signs in straight away', async () => {
+    const a = await signIn('admin@alpha.test');
+    const base = { name: 'Sara Khan', email: 'sara@alpha.test', role: 'receptionist', phone: '0300 1234567' };
+    for (const [pw, why] of [['short1', 'too short'], ['onlyletters', 'no number'], ['123456789', 'no letter']]) {
+      const r = await a.post('/api/staff', { ...base, password: pw });
+      assert.equal(r.status, 400, why);
+      assert.ok(r.data.fields.password, why);
+    }
+    const r = await a.post('/api/staff', { ...base, password: 'Welcome-2026', mustChangePassword: false });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    assert.ok(!JSON.stringify(r.data).includes('Welcome-2026'), 'never sent back');
+    const stored = await M.User.findOne({ email: 'sara@alpha.test' }).select('+passwordHash').lean();
+    assert.match(stored.passwordHash, /^\$2[aby]\$/, 'bcrypt hash');
+    const sara = await signIn('sara@alpha.test', 'Welcome-2026');
+    assert.equal((await sara.get('/api/patients')).status, 200, 'works at once, no forced change');
+    ids.sara = r.data.staff.id;
+    // With "must change", only the password page works until it is changed.
+    const t = await a.post('/api/staff', { name: 'Temp Person', email: 'temp@alpha.test', role: 'nurse', password: 'Temp-pass-7' });
+    const tp = await signIn('temp@alpha.test', 'Temp-pass-7');
+    assert.equal((await tp.get('/api/patients')).data.code, 'password_change');
+    ids.temp = t.data.staff.id;
+  });
+
+  test('PW-02 changing your own password needs the current one', async () => {
+    const sara = await signIn('sara@alpha.test', 'Welcome-2026');
+    assert.equal((await sara.post('/api/auth/password', { current: 'nope', next: 'Brand-new-9', repeat: 'Brand-new-9' })).status, 400, 'wrong current password');
+    assert.equal((await sara.post('/api/auth/password', { current: 'Welcome-2026', next: 'Welcome-2026', repeat: 'Welcome-2026' })).status, 400, 'same password');
+    assert.equal((await sara.post('/api/auth/password', { current: 'Welcome-2026', next: 'abcdefgh', repeat: 'abcdefgh' })).status, 400, 'rules apply');
+    assert.equal((await sara.post('/api/auth/password', { current: 'Welcome-2026', next: 'Brand-new-9', repeat: 'Brand-new-9' })).status, 200);
+    assert.equal((await client().post('/api/auth/login', { email: 'sara@alpha.test', password: 'Welcome-2026' })).status, 401, 'old password stops working');
+    await signIn('sara@alpha.test', 'Brand-new-9');
+  });
+
+  test('STAFF-01 list with search and filters, only the own clinic', async () => {
+    const a = await signIn('admin@alpha.test');
+    const all = (await a.get('/api/staff')).data;
+    assert.ok(all.every((s) => s.email.endsWith('@alpha.test')), 'own clinic only');
+    assert.ok(all.every((s) => 'phone' in s && 'createdAt' in s && 'lastSignInAt' in s && 'status' in s));
+    assert.ok(!JSON.stringify(all).match(/passwordHash|Welcome-2026/));
+    assert.deepEqual((await a.get('/api/staff?q=sara')).data.map((s) => s.email), ['sara@alpha.test']);
+    assert.ok((await a.get('/api/staff?role=nurse')).data.every((s) => s.role === 'nurse'));
+    assert.equal((await a.get(`/api/staff/${ids.B.users[1]._id}`)).status, 403, 'another clinic’s staff');
+    assert.equal((await a.patch(`/api/staff/${ids.B.users[1]._id}`, { active: false })).status, 403);
+    assert.equal((await (await signIn('rec@alpha.test')).get('/api/staff')).status, 403, 'reception can’t see staff');
+  });
+
+  test('STAFF-02 edit, disable, delete (soft) and restore', async () => {
+    const a = await signIn('admin@alpha.test');
+    assert.equal((await a.patch(`/api/staff/${ids.sara}`, { email: 'admin@beta.test' })).status, 409, 'email in use');
+    const e = await a.patch(`/api/staff/${ids.sara}`, { name: 'Sara Ahmed', phone: '0301 7654321', role: 'accountant' });
+    assert.equal(e.status, 200);
+    assert.equal(e.data.roleLabel, 'Accountant');
+    assert.equal((await a.patch(`/api/staff/${ids.sara}`, { active: false })).status, 200);
+    const blocked = await client().post('/api/auth/login', { email: 'sara@alpha.test', password: 'Brand-new-9' });
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.data.code, 'disabled');
+    assert.ok((await a.get('/api/staff?status=disabled')).data.some((s) => s.id === ids.sara));
+    assert.equal((await a.del(`/api/staff/${ids.temp}`)).status, 200);
+    assert.ok(!(await a.get('/api/staff')).data.some((s) => s.id === ids.temp), 'hidden from the list');
+    assert.ok((await a.get('/api/staff?status=deleted')).data.some((s) => s.id === ids.temp));
+    assert.ok(await M.User.exists({ _id: ids.temp }), 'record kept');
+    assert.equal((await client().post('/api/auth/login', { email: 'temp@alpha.test', password: 'Temp-pass-7' })).status, 403);
+    assert.equal((await a.post(`/api/staff/${ids.temp}/restore`)).status, 200);
+    assert.equal((await a.del(`/api/staff/${ids.temp}`)).status, 200);
+    const nurse = await signIn('nurse@alpha.test');
+    assert.equal((await nurse.del(`/api/staff/${ids.sara}`)).status, 403, 'needs staff.delete');
+    await a.patch(`/api/staff/${ids.sara}`, { active: true });
+  });
+
+  test('STAFF-03 activity: sign-ins, failed sign-ins and important actions', async () => {
+    await client().post('/api/auth/login', { email: 'sara@alpha.test', password: 'Wrong-pass-1' });
+    await signIn('sara@alpha.test', 'Brand-new-9');
+    const a = await signIn('admin@alpha.test');
+    const log = (await a.get(`/api/staff/${ids.sara}/activity?kind=signin`)).data;
+    assert.ok(log.some((x) => x.action === 'auth.signin'));
+    assert.ok(log.some((x) => x.action === 'auth.failed'));
+    const mine = (await a.get(`/api/staff/${String(ids.A.users[0]._id)}/activity?kind=important`)).data;
+    assert.ok(mine.some((x) => x.action.startsWith('staff.')), 'the admin’s staff changes');
+  });
+});
+
+describe('Primary Clinic Admin lock', () => {
+  test('PRIM-01 nobody in the clinic can change the primary admin, even through the API', async () => {
+    const s = await signInSuper();
+    const add = await s.post(`/api/super-admin/clinics/${ids.A.clinic._id}/admins`, { name: 'Second Admin', email: 'admin2@alpha.test', password: 'Second-pass-1' });
+    assert.equal(add.status, 201, JSON.stringify(add.data));
+    const second = await signIn('admin2@alpha.test', 'Second-pass-1');
+    await second.post('/api/auth/password', { current: 'Second-pass-1', next: PW, repeat: PW });
+    const primaryId = String(ids.A.users[0]._id);
+    const list = (await second.get('/api/staff')).data;
+    assert.equal(list.find((x) => x.id === primaryId).isPrimaryAdmin, true, 'oldest clinic admin became the primary admin');
+    assert.equal(list.filter((x) => x.isPrimaryAdmin).length, 1);
+    for (const [name, call] of [
+      ['edit', () => second.patch(`/api/staff/${primaryId}`, { name: 'Hacked' })],
+      ['role', () => second.patch(`/api/staff/${primaryId}`, { role: 'receptionist' })],
+      ['disable', () => second.patch(`/api/staff/${primaryId}`, { active: false })],
+      ['delete', () => second.del(`/api/staff/${primaryId}`)],
+      ['reset', () => second.post(`/api/staff/${primaryId}/reset-password`, { password: 'Taken-over-1' })],
+    ]) {
+      const r = await call();
+      assert.equal(r.status, 403, name);
+      assert.equal(r.data.code, 'primary_admin', name);
+    }
+    const p = await M.User.findById(primaryId).lean();
+    assert.equal(p.role, 'clinic_admin');
+    assert.equal(p.active, true);
+    assert.ok(await M.Activity.exists({ clinic: ids.A.clinic._id, action: 'security.blocked' }), 'attempts are logged');
+  });
+
+  test('PRIM-02 the primary admin cannot downgrade or delete themselves; nobody can make a Clinic Admin', async () => {
+    const a = await signIn('admin@alpha.test');
+    const me = String(ids.A.users[0]._id);
+    assert.ok([403, 409].includes((await a.patch(`/api/staff/${me}`, { role: 'doctor' })).status));
+    assert.ok([403, 409].includes((await a.del(`/api/staff/${me}`)).status));
+    const mk = await a.post('/api/staff', { name: 'New Boss', email: 'boss@alpha.test', role: 'clinic_admin', password: 'Boss-pass-1' });
+    assert.equal(mk.status, 403);
+    assert.equal(mk.data.code, 'admin_role');
+    const up = await a.patch(`/api/staff/${ids.sara}`, { role: 'clinic_admin' });
+    assert.equal(up.status, 403);
+    assert.ok(!(await a.get('/api/staff/roles')).data.roles.find((r) => r.key === 'clinic_admin').assignable);
+  });
+
+  test('PRIM-03 the Super Admin resets, disables and replaces the primary admin; every change is audited', async () => {
+    const s = await signInSuper();
+    const cid = String(ids.A.clinic._id);
+    const primaryId = String(ids.A.users[0]._id);
+    const detail = (await s.get(`/api/super-admin/clinics/${cid}`)).data;
+    assert.equal(detail.users.find((u) => u.isPrimaryAdmin).id, primaryId);
+    assert.equal((await s.post(`/api/super-admin/clinics/${cid}/users/${primaryId}/reset-password`, { password: 'Reset-by-owner-1', mustChangePassword: false })).status, 200);
+    await signIn('admin@alpha.test', 'Reset-by-owner-1');
+    assert.equal((await s.patch(`/api/super-admin/clinics/${cid}/users/${primaryId}`, { active: false })).status, 200, 'another admin is still active');
+    assert.equal((await client().post('/api/auth/login', { email: 'admin@alpha.test', password: 'Reset-by-owner-1' })).data.code, 'disabled');
+    assert.equal((await s.patch(`/api/super-admin/clinics/${cid}/users/${primaryId}`, { active: true })).status, 200);
+    const second = await M.User.findOne({ email: 'admin2@alpha.test' }).lean();
+    const ch = await s.post(`/api/super-admin/clinics/${cid}/primary-admin`, { userId: String(second._id) });
+    assert.equal(ch.status, 200, JSON.stringify(ch.data));
+    assert.equal(await M.User.countDocuments({ clinic: cid, isPrimaryAdmin: true }), 1);
+    assert.equal((await M.User.findById(primaryId).lean()).isPrimaryAdmin, false, 'old primary keeps Clinic Admin but loses the lock');
+    const audit = await M.Activity.find({ action: { $in: ['clinic.primary', 'security.primary'] } }).lean();
+    for (const label of ['Reset Primary Clinic Admin password', 'Disabled Primary Clinic Admin', 'Re-enabled Primary Clinic Admin', 'Changed Primary Clinic Admin']) assert.ok(audit.some((x) => x.label.startsWith(label)), label);
+    // Put things back for the tests after this one.
+    await s.post(`/api/super-admin/clinics/${cid}/primary-admin`, { userId: primaryId });
+    await M.User.updateOne({ _id: primaryId }, { $set: { passwordHash: await bcrypt.hash(PW, 4), mustChangePassword: false } });
+  });
+
+  test('PRIM-04 the database allows one primary admin per clinic', async () => {
+    await assert.rejects(M.User.create({ clinic: ids.A.clinic._id, name: 'Second Primary', email: 'p2@alpha.test', role: 'clinic_admin', isPrimaryAdmin: true, passwordHash: 'x' }), (e) => e.code === 11000);
+  });
+});
+
+/* ---------------- Pharmacy: medicines, purchases, POS and reports ---------------- */
+describe('Pharmacy system', () => {
+  test('PH-01 medicine details, duplicate checks, barcode lookup and Excel/CSV import', async () => {
+    const a = await signIn('admin@alpha.test');
+    const it = await a.post('/api/pharmacy/items', { name: 'Augmentin', generic: 'Amoxicillin + Clavulanic acid', manufacturer: 'GSK', form: 'Tablet', strength: '625 mg', packSize: 6, unit: 'tablet', barcode: '8964000123456', rack: 'A-3', purchasePrice: 50, salePrice: 62.5, discountLimit: 10, reorderLevel: 30 });
+    assert.equal(it.status, 201, JSON.stringify(it.data));
+    assert.equal(it.data.margin, 20);
+    ids.aug = it.data.id;
+    assert.equal((await a.post('/api/pharmacy/items', { name: ' augmentin ', form: 'Tablet', strength: '625MG' })).status, 409, 'same brand, strength, form');
+    assert.equal((await a.post('/api/pharmacy/items', { name: 'Other', barcode: '8964000123456' })).status, 409, 'barcode in use');
+    assert.equal((await a.get('/api/pharmacy/lookup?code=8964000123456')).data.id, ids.aug);
+    const rows = [
+      { 'Brand name': 'Amoxil', Generic: 'Amoxicillin', Company: 'GSK', Form: 'Cap', Strength: '500 mg', 'Pack size': '20', 'Purchase price': '18', 'Sale price': '22', 'Min level': '40', Rack: 'B-1' },
+      { 'Brand name': 'Augmentin', Form: 'Tablet', Strength: '625 mg' },
+      { 'Brand name': '', Form: 'Tablet' },
+      { 'Brand name': 'Weird', Form: 'Spray-gun' },
+      { 'Brand name': 'Amoxil', Form: 'Capsule', Strength: '500mg' },
+    ];
+    const dry = await a.post('/api/pharmacy/items/import', { rows, dryRun: true });
+    assert.equal(dry.data.created, 1);
+    assert.equal(await M.Item.countDocuments({ name: 'Amoxil' }), 0, 'dry run saves nothing');
+    const imp = await a.post('/api/pharmacy/items/import', { rows });
+    assert.equal(imp.status, 200, JSON.stringify(imp.data));
+    assert.equal(imp.data.created, 1);
+    assert.deepEqual(imp.data.skipped.map((x) => x.row), [3, 6], 'already in the list; repeated in the file');
+    assert.deepEqual(imp.data.errors.map((x) => x.row), [4, 5]);
+    const amox = await M.Item.findOne({ name: 'Amoxil' }).lean();
+    assert.equal(amox.form, 'Capsule');
+    assert.equal(amox.packSize, 20);
+    ids.amox = String(amox._id);
+    assert.equal((await (await signIn('pharm@alpha.test')).post('/api/pharmacy/items/import', { rows })).status, 403);
+  });
+
+  test('PH-02 purchase order → receive (partly) → supplier invoice, payment and purchase return', async () => {
+    const a = await signIn('admin@alpha.test');
+    const po = await a.post('/api/pharmacy/orders', { supplierId: ids.supplier, lines: [{ itemId: ids.aug, qty: 100, costPrice: 50 }, { itemId: ids.amox, qty: 200, costPrice: 18 }] });
+    assert.equal(po.status, 201, JSON.stringify(po.data));
+    assert.equal(po.data.total, 8600);
+    const g = await a.post('/api/pharmacy/receipts', { purchaseOrderId: po.data.id, supplierInvoice: 'GSK-1', paid: 2000, lines: [{ itemId: ids.aug, batchNo: 'AUG-1', expiry: '2031-01-01', qty: 60, costPrice: 50 }, { itemId: ids.amox, batchNo: 'AMX-1', expiry: '2030-06-01', qty: 200, costPrice: 18 }] });
+    assert.equal(g.status, 201, JSON.stringify(g.data));
+    assert.equal(g.data.purchaseOrder.status, 'partly_received');
+    let sup = (await a.get(`/api/pharmacy/suppliers/${ids.supplier}`)).data;
+    const before = sup.supplier.balance;
+    assert.ok(sup.txns.some((t) => t.kind === 'invoice' && t.amount === 6600));
+    assert.equal((await a.post(`/api/pharmacy/suppliers/${ids.supplier}/payments`, { amount: 1000, method: 'Bank transfer' })).status, 201);
+    const batch = (await a.get(`/api/pharmacy/items/${ids.amox}`)).data.batches[0];
+    assert.equal((await a.post('/api/pharmacy/purchase-returns', { supplierId: ids.supplier, reason: 'Damaged cartons', lines: [{ batchId: batch.id, qty: 500 }] })).status, 409, 'more than the batch has');
+    assert.equal((await a.post('/api/pharmacy/purchase-returns', { supplierId: ids.supplier, reason: 'Damaged cartons', lines: [{ batchId: batch.id, qty: 10 }] })).status, 201);
+    sup = (await a.get(`/api/pharmacy/suppliers/${ids.supplier}`)).data;
+    assert.equal(sup.supplier.balance, before - 1000 - 180);
+    assert.equal((await a.get(`/api/pharmacy/items/${ids.amox}`)).data.item.onHand, 190);
+    const g2 = await a.post('/api/pharmacy/receipts', { purchaseOrderId: po.data.id, lines: [{ itemId: ids.aug, batchNo: 'AUG-2', expiry: '2029-03-01', qty: 40, costPrice: 50 }] });
+    assert.equal(g2.data.purchaseOrder.status, 'received');
+    assert.equal((await a.post('/api/pharmacy/receipts', { purchaseOrderId: po.data.id, lines: [{ itemId: ids.aug, batchNo: 'AUG-3', expiry: '2031-01-01', qty: 1, costPrice: 50 }] })).status, 409, 'order is closed');
+  });
+
+  test('PH-03 POS: FEFO, discount limits, price changes, payments and change', async () => {
+    const ph = await signIn('pharm@alpha.test');
+    const s = await ph.post('/api/pharmacy/sales', { customerName: 'Walk-in', customerPhone: '0300 5556667', items: [{ itemId: ids.aug, qty: 50 }], method: 'Cash', tendered: 3200 });
+    assert.equal(s.status, 201, JSON.stringify(s.data));
+    assert.deepEqual(s.data.items.map((i) => [i.batchNo, i.qty]), [['AUG-2', 40], ['AUG-1', 10]], 'first expiry first out');
+    assert.equal(s.data.total, 3125);
+    assert.equal(s.data.change, 75);
+    const over = await ph.post('/api/pharmacy/sales', { items: [{ itemId: ids.aug, qty: 2 }], discount: 13 });
+    assert.equal(over.status, 403, '10% of 125 is 12.5');
+    assert.equal(over.data.code, 'discount_limit');
+    assert.equal((await ph.post('/api/pharmacy/sales', { items: [{ itemId: ids.aug, qty: 2 }], discount: 12.5, method: 'JazzCash' })).status, 201);
+    assert.equal((await ph.post('/api/pharmacy/sales', { items: [{ itemId: ids.amox, qty: 1 }], discount: 1 })).status, 403, 'no discount allowed on this one');
+    assert.equal((await ph.post('/api/pharmacy/sales', { items: [{ itemId: ids.aug, qty: 1, unitPrice: 1 }] })).status, 403, 'can’t change the price');
+    assert.equal((await ph.post('/api/pharmacy/sales', { items: [{ itemId: ids.aug, qty: 1 }], method: 'Cash', tendered: 10 })).status, 400, 'not enough cash');
+    ids.posSale = s.data.id;
+    ids.posLine = s.data.items[0].id;
+  });
+
+  test('PH-04 expired and out-of-stock medicine cannot be sold', async () => {
+    const a = await signIn('admin@alpha.test');
+    const it = await a.post('/api/pharmacy/items', { name: 'Old Syrup', form: 'Syrup', salePrice: 100 });
+    await M.Batch.create({ clinic: ids.A.clinic._id, item: it.data.id, batchNo: 'EXP-1', expiry: '2020-01-01', qty: 5, received: 5 });
+    const ph = await signIn('pharm@alpha.test');
+    const r = await ph.post('/api/pharmacy/sales', { items: [{ itemId: it.data.id, qty: 1 }] });
+    assert.equal(r.status, 409, 'only expired stock');
+    assert.match(r.data.error, /Only 0/);
+    assert.equal(await M.Batch.countDocuments({ item: it.data.id, qty: 5 }), 1, 'expired batch untouched');
+    assert.equal((await ph.post('/api/pharmacy/sales', { items: [{ itemId: ids.amox, qty: 10000 }] })).status, 409, 'more than in stock');
+    const exp = (await a.get('/api/pharmacy/items?show=expired')).data.items;
+    assert.ok(exp.some((x) => x.id === it.data.id));
+  });
+
+  test('PH-05 hold a bill and finish it later; alternatives; allergy warnings', async () => {
+    const ph = await signIn('pharm@alpha.test');
+    const h = await ph.post('/api/pharmacy/holds', { label: 'Lady in blue', items: [{ itemId: ids.amox, qty: 2 }] });
+    assert.equal(h.status, 201);
+    assert.ok((await ph.get('/api/pharmacy/holds')).data.some((x) => x.id === h.data.id));
+    assert.equal((await ph.post('/api/pharmacy/sales', { holdId: h.data.id, items: [{ itemId: ids.amox, qty: 2 }] })).status, 201);
+    assert.ok(!(await ph.get('/api/pharmacy/holds')).data.some((x) => x.id === h.data.id), 'resumed bill is gone');
+    const a = await signIn('admin@alpha.test');
+    const gen = await a.post('/api/pharmacy/items', { name: 'Moxilin', generic: 'amoxicillin', form: 'Capsule', strength: '500 mg', salePrice: 15 });
+    await a.post('/api/pharmacy/receipts', { lines: [{ itemId: gen.data.id, batchNo: 'MX-1', expiry: '2030-02-01', qty: 50, costPrice: 10 }] });
+    assert.deepEqual((await ph.get(`/api/pharmacy/items/${ids.amox}/alternatives`)).data.map((x) => x.name), ['Moxilin']);
+    const p = await M.Patient.create({ clinic: ids.A.clinic._id, name: 'Allergic Patient', phone: '03009998887', allergies: ['Amoxicillin'] });
+    const chk = (await ph.get(`/api/pharmacy/allergy-check?patientId=${p._id}&items=${ids.amox},${ids.aug}`)).data;
+    assert.deepEqual(chk.warnings.map((w) => w.name).sort(), ['Amoxil', 'Augmentin']);
+  });
+
+  test('PH-06 returns need permission; refunds share the discount', async () => {
+    const a = await signIn('admin@alpha.test');
+    const ph = await signIn('pharm@alpha.test');
+    const roles = (await a.get('/api/staff/roles')).data.roles.find((r) => r.key === 'pharmacist');
+    await a.put('/api/staff/roles/pharmacist', { permissions: roles.permissions.filter((p) => p !== 'pharmacy.return') });
+    assert.equal((await ph.post(`/api/pharmacy/sales/${ids.posSale}/return`, { lines: [{ lineId: ids.posLine, qty: 1 }], reason: 'Changed mind' })).status, 403);
+    await a.put('/api/staff/roles/pharmacist', { permissions: null });
+    const s = await ph.post('/api/pharmacy/sales', { items: [{ itemId: ids.aug, qty: 2 }], discount: 12.5 });
+    const r = await ph.post(`/api/pharmacy/sales/${s.data.id}/return`, { lines: [{ lineId: s.data.items[0].id, qty: 1 }], reason: 'One strip unused' });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.refund, 56.25, '62.5 less 10% discount');
+  });
+
+  test('PH-07 stock adjustments record a reason and who made them', async () => {
+    const a = await signIn('admin@alpha.test');
+    const b = (await a.get(`/api/pharmacy/items/${ids.amox}`)).data.batches[0];
+    assert.equal((await a.post(`/api/pharmacy/batches/${b.id}/adjust`, { change: 2, reason: 'Found', kind: 'damaged' })).status, 400, 'damaged only takes out');
+    assert.equal((await a.post(`/api/pharmacy/batches/${b.id}/adjust`, { change: -2, reason: 'Crushed strip', kind: 'damaged' })).status, 200);
+    const moves = (await a.get(`/api/pharmacy/items/${ids.amox}`)).data.moves;
+    assert.ok(moves.some((m) => m.kind === 'damaged' && m.note === 'Crushed strip' && m.by === 'Alpha Clinic Admin'));
+    assert.equal((await (await signIn('pharm@alpha.test')).post(`/api/pharmacy/batches/${b.id}/adjust`, { change: -1, reason: 'x x x' })).status, 403, 'pharmacist can’t adjust');
+  });
+
+  test('PH-08 reports: admin yes, pharmacist no; figures add up', async () => {
+    const a = await signIn('admin@alpha.test');
+    const ph = await signIn('pharm@alpha.test');
+    for (const k of ['sales', 'monthly', 'profit', 'valuation', 'top', 'slow', 'expiry', 'lowstock', 'purchases', 'suppliers', 'pharmacists', 'cashclose']) {
+      const r = await a.get(`/api/pharmacy/reports/${k}`);
+      assert.equal(r.status, 200, `${k}: ${JSON.stringify(r.data).slice(0, 200)}`);
+      assert.ok(Array.isArray(r.data.rows) && Array.isArray(r.data.columns), k);
+    }
+    assert.equal((await ph.get('/api/pharmacy/reports/sales')).status, 403);
+    const sales = (await a.get('/api/pharmacy/reports/sales')).data;
+    const byDay = sales.rows.reduce((s, x) => s + x.net, 0);
+    assert.ok(Math.abs(byDay - sales.totals.net) < 0.01, 'days add up to the total');
+    const close = (await a.get('/api/pharmacy/reports/cashclose')).data;
+    assert.ok(close.rows.some((x) => x.pharmacist === 'Alpha Clinic Pharmacy'));
+    const exp = (await a.get('/api/pharmacy/reports/expiry?days=30')).data;
+    assert.ok(exp.rows.some((x) => x.bucket === 'Expired'));
+    assert.equal((await a.get('/api/pharmacy/reports/sales?from=2030-01-02&to=2030-01-01')).status, 400);
   });
 });
