@@ -541,7 +541,7 @@ export function Purchases({ base, Receive }) {
   const [tab, setTab] = useState('orders');
   return (
     <div className="stack">
-      <div className="chips" role="tablist" aria-label="Purchases">
+      <div className="chips" role="tablist" aria-label="Purchases" style={{ flexWrap: 'wrap' }}>
         {[
           ['orders', 'Purchase orders'],
           ['receive', 'Receive stock'],
@@ -1089,7 +1089,7 @@ export function PharmacyReports() {
   return (
     <div className="stack">
       <section className="card pad stack">
-        <div className="chips" role="tablist" aria-label="Report">
+        <div className="chips" role="tablist" aria-label="Report" style={{ flexWrap: 'wrap' }}>
           {REPORTS.map(([k, l]) => (
             <button key={k} className="chip" role="tab" aria-selected={kind === k} aria-pressed={kind === k} onClick={() => setKind(k)}>
               {l}

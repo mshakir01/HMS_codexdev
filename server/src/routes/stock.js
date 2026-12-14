@@ -691,7 +691,7 @@ export function stockRouter(store) {
       }
       // pharmacists and cash closing
       const sales = await salesIn();
-      const rows = cashClosing(sales).map((x) => ({ ...x, methods: Object.entries(x.byMethod).map(([m, v]) => `${m} ${v}`).join(' · ') }));
+      const rows = cashClosing(sales).map((x) => ({ ...x, methods: Object.entries(x.byMethod).map(([m, v]) => `${m} Rs ${v.toLocaleString('en-PK')}`).join(' · ') }));
       const methods = {};
       for (const x of rows) for (const [m, v] of Object.entries(x.byMethod)) methods[m] = round2((methods[m] || 0) + v);
       return res.json({ title: k === 'cashclose' ? `Cash closing · ${from === to ? from : `${from} to ${to}`}` : 'Sales by pharmacist', period, columns: [text('pharmacist', 'Pharmacist'), num('sales', 'Sales'), money('total', 'Sold'), money('refunds', 'Refunds'), money('net', 'Net'), text('methods', 'By payment method')], rows, totals: { sales: rows.reduce((s, x) => s + x.sales, 0), total: round2(rows.reduce((s, x) => s + x.total, 0)), refunds: round2(rows.reduce((s, x) => s + x.refunds, 0)), net: round2(rows.reduce((s, x) => s + x.net, 0)), byMethod: methods } });

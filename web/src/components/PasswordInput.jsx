@@ -66,7 +66,7 @@ export function StrengthMeter({ value }) {
   if (!value) return <span className="note">{PASSWORD_RULE}</span>;
   return (
     <span className="pwmeter" data-s={s} aria-live="polite">
-      <span className="bars" aria-hidden="true">
+      <span className="pwbars" aria-hidden="true">
         {[1, 2, 3, 4].map((i) => (
           <i key={i} className={i <= s ? 'on' : ''} />
         ))}

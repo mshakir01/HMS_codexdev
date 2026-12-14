@@ -305,8 +305,8 @@ input.urdu,textarea.urdu{text-align:right}
 .pweye:focus-visible{outline:2px solid var(--navy);outline-offset:-2px}
 .pwcaps{font-size:12px;color:var(--warn);font-weight:600}
 .pwmeter{display:flex;align-items:center;gap:10px}
-.pwmeter .bars{display:flex;gap:4px}
-.pwmeter .bars i{width:28px;height:5px;border-radius:3px;background:var(--line)}
+.pwmeter .pwbars{display:flex;gap:4px}
+.pwmeter .pwbars i{width:28px;height:5px;border-radius:3px;background:var(--line)}
 .pwmeter[data-s="1"] .bars i.on{background:var(--bad)}
 .pwmeter[data-s="2"] .bars i.on{background:var(--warn)}
 .pwmeter[data-s="3"] .bars i.on,.pwmeter[data-s="4"] .bars i.on{background:var(--ok)}
@@ -319,7 +319,7 @@ input.urdu,textarea.urdu{text-align:right}
 /* ---------- staff management ---------- */
 .avatar{width:36px;height:36px;border-radius:50%;object-fit:cover;background:var(--alt,#F1F5F9);color:var(--navy);display:inline-grid;place-items:center;font-weight:700;font-size:13px;flex:none}
 .avatar.lg{width:64px;height:64px;font-size:20px}
-.lockbadge{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--navy);background:color-mix(in srgb,var(--navy) 10%,transparent);border-radius:999px;padding:2px 8px}
+.lockbadge{display:inline-flex;white-space:nowrap;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--navy);background:color-mix(in srgb,var(--navy) 10%,transparent);border-radius:999px;padding:2px 8px}
 .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
 .filters .in{height:36px}
 .tempbox{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
