@@ -295,3 +295,45 @@ input.urdu,textarea.urdu{text-align:right}
 .dot{width:10px;height:10px;border-radius:50%;flex:none}.dot.t-bad{background:var(--bad)}.dot.t-warn{background:var(--warn)}.dot.t-info{background:var(--info)}
 .chip .triage{width:22px;height:22px;border-radius:6px;font-size:12px}
 .rowbtn{width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);font:inherit;color:inherit;cursor:pointer}.rowbtn:hover,.rowlink:hover{background:var(--alt)}.rowlink{text-decoration:none;color:var(--ink)}.rowlink .meta{color:var(--navy);font-weight:600}
+
+/* ---------- password field: eye button, Caps Lock, strength ---------- */
+.pwwrap{display:flex;flex-direction:column;gap:6px}
+.pwfield{position:relative;display:block}
+.pwfield .in{width:100%;padding-right:48px}
+.pweye{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:44px;height:40px;display:grid;place-items:center;border:0;background:transparent;color:var(--muted);border-radius:var(--r);cursor:pointer}
+.pweye:hover{color:var(--navy)}
+.pweye:focus-visible{outline:2px solid var(--navy);outline-offset:-2px}
+.pwcaps{font-size:12px;color:var(--warn);font-weight:600}
+.pwmeter{display:flex;align-items:center;gap:10px}
+.pwmeter .bars{display:flex;gap:4px}
+.pwmeter .bars i{width:28px;height:5px;border-radius:3px;background:var(--line)}
+.pwmeter[data-s="1"] .bars i.on{background:var(--bad)}
+.pwmeter[data-s="2"] .bars i.on{background:var(--warn)}
+.pwmeter[data-s="3"] .bars i.on,.pwmeter[data-s="4"] .bars i.on{background:var(--ok)}
+.check{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer}
+.check input{width:18px;height:18px}
+.spin{display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite;vertical-align:-3px;margin-right:8px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:2s}}
+
+/* ---------- staff management ---------- */
+.avatar{width:36px;height:36px;border-radius:50%;object-fit:cover;background:var(--alt,#F1F5F9);color:var(--navy);display:inline-grid;place-items:center;font-weight:700;font-size:13px;flex:none}
+.avatar.lg{width:64px;height:64px;font-size:20px}
+.lockbadge{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--navy);background:color-mix(in srgb,var(--navy) 10%,transparent);border-radius:999px;padding:2px 8px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+.filters .in{height:36px}
+.tempbox{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tempbox .code{font-size:16px;letter-spacing:.04em}
+.btn.disabled{opacity:.5;pointer-events:none}
+/* Thermal receipt (80 mm roll) */
+@media print{
+  .print-only.thermal{width:74mm;font:9pt/1.35 Inter,system-ui,sans-serif;color:#000}
+  .thermal header{display:block;text-align:center;border-bottom:1px dashed #000;padding-bottom:4px;margin-bottom:4px}
+  .thermal header img{height:32px}.thermal h1{font-size:12pt;margin:2px 0;color:#000}.thermal header p{margin:0;font-size:8pt}
+  .thermal h2{font-size:9.5pt;margin:4px 0;color:#000}
+  .thermal .meta2{display:flex;flex-direction:column;font-size:8pt;border-bottom:1px dashed #000;padding-bottom:4px;margin-bottom:4px}
+  .thermal table{width:100%;border-collapse:collapse}.thermal td,.thermal th{padding:2px 0;font-size:8.5pt;text-align:left;color:#000;background:none!important;vertical-align:top;white-space:normal}
+  .thermal .num{text-align:right}
+  .thermal .totals{border-top:1px dashed #000;margin-top:4px}.thermal .totals tr:last-child td{font-weight:700;font-size:10pt}
+  .thermal footer{margin-top:6px;border-top:1px dashed #000;padding-top:4px;font-size:7.5pt;text-align:center}
+}

@@ -56,7 +56,25 @@ export const BUILT_PHASE = 8;
 // Optional modules (patient portal, radiology, OT & emergency, accounts & HR) start off; the Super Admin switches them on per clinic.
 export const DEFAULT_MODULES = Object.fromEntries(Object.entries(MODULES).filter(([, m]) => m.toggle).map(([k, m]) => [k, m.phase <= BUILT_PHASE && !m.optional]));
 
-export const ALL_PERMISSIONS = Object.keys(MODULES).flatMap((m) => ACTIONS.map((a) => `${m}.${a}`));
+/**
+ * Finer permissions inside a module, beyond view/create/edit/delete. Pharmacy:
+ * - view: stock and sales lists · create: sell at the counter (POS) · edit: medicines, prices and
+ *   stock adjustments · delete: deactivate medicines
+ * - return: sales returns and refunds · purchase: suppliers, purchase orders, receiving stock,
+ *   purchase returns and supplier payments · reports: pharmacy reports, profit and cash closing
+ */
+export const EXTRA_PERMISSIONS = {
+  pharmacy: [
+    { action: 'return', label: 'Sales returns & refunds' },
+    { action: 'purchase', label: 'Purchases & suppliers' },
+    { action: 'reports', label: 'Pharmacy reports' },
+  ],
+};
+
+export const ALL_PERMISSIONS = [
+  ...Object.keys(MODULES).flatMap((m) => ACTIONS.map((a) => `${m}.${a}`)),
+  ...Object.entries(EXTRA_PERMISSIONS).flatMap(([m, list]) => list.map((x) => `${m}.${x.action}`)),
+];
 
 const p = (spec) =>
   Object.entries(spec).flatMap(([mod, acts]) => (acts === '*' ? ACTIONS : acts.split(',')).map((a) => `${mod}.${a}`));
@@ -67,9 +85,11 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   doctor: p({ patients: 'view,create,edit', appointments: 'view,edit', doctors: 'view', emr: '*', lab: 'view,create', radiology: 'view,create', pharmacy: 'view', ipd: 'view,create,edit', ot: 'view,create,edit' }),
   receptionist: p({ patients: 'view,create,edit', appointments: '*', doctors: 'view,edit', billing: 'view,create,edit', lab: 'view,create', radiology: 'view,create', ipd: 'view,create', ot: 'view,create', inbox: 'view,edit', portal: 'view', notifications: 'view,edit' }),
   lab_technician: p({ patients: 'view', doctors: 'view', lab: 'view,create,edit', radiology: 'view,create,edit', inventory: 'view,edit' }),
-  pharmacist: p({ patients: 'view', doctors: 'view', emr: 'view', pharmacy: '*', inventory: 'view,create,edit', billing: 'view,create' }),
+  // Pharmacist: counter sales (POS), stock view and sales returns. Prices, purchases, adjustments
+  // and reports are the Clinic Admin's unless the clinic gives them to the role.
+  pharmacist: p({ patients: 'view', doctors: 'view', emr: 'view', pharmacy: 'view,create,return', inventory: 'view,create,edit', billing: 'view,create' }),
   nurse: p({ patients: 'view,edit', appointments: 'view,edit', doctors: 'view', emr: 'view,edit', lab: 'view', ipd: 'view,create,edit', ot: 'view,edit', inventory: 'view' }),
-  accountant: p({ patients: 'view', doctors: 'view', billing: '*', accounts: '*', reports: 'view', pharmacy: 'view', inventory: 'view' }),
+  accountant: p({ patients: 'view', doctors: 'view', billing: '*', accounts: '*', reports: 'view', pharmacy: 'view,reports', inventory: 'view' }),
 };
 
 /**

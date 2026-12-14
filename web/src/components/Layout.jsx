@@ -32,7 +32,7 @@ export const NAV = [
   ['/reports/departments', 'Department report', 'reports', 'reports.view', 'Clinic'],
   ['/accounts', 'Accounts & HR', 'accounts', 'accounts.view', 'Administration'],
   ['/notifications', 'Messages sent', 'whatsapp', 'notifications.view', 'Administration'],
-  ['/staff', 'Staff & roles', 'clinics', 'staff.view', 'Administration'],
+  ['/staff', 'Staff management', 'clinics', 'staff.view', 'Administration'],
   ['/activity', 'Audit log', 'activity', 'activity.view', 'Administration'],
   ['/settings', 'Clinic settings', 'settings', 'settings.view', 'Administration'],
   ['/account', 'My account', 'account', null, 'Administration'],

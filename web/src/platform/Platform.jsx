@@ -5,6 +5,8 @@ import { useAsync, useDebounced } from '../lib/hooks.js';
 import { Link, useRouter } from '../lib/router.jsx';
 import { fmtDay, relTime, initials } from '../lib/format.js';
 import { Icon, ICONS, Field, Kpi, SearchBox, Empty, ErrorBanner, Dialog, Pager } from '../components/ui.jsx';
+import { PasswordInput } from '../components/PasswordInput.jsx';
+import { makeTempPassword } from '../lib/password.js';
 
 /*
  * Super Admin panel (/super-admin). A separate app from the clinic dashboard: its own sign-in,
@@ -24,7 +26,8 @@ const slugify = (s) =>
 export function SuperAdminLogin() {
   const { login, notice } = useAuth();
   const { navigate } = useRouter();
-  const [v, setV] = useState({ email: '', password: '' });
+  const [v, setV] = useState({ email: '', password: '', remember: false });
+  const [forgot, setForgot] = useState(false);
   const [error, setError] = useState(notice || '');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -36,7 +39,7 @@ export function SuperAdminLogin() {
     setBusy(true);
     setError('');
     try {
-      if (await login(v.email, v.password)) navigate(`${SA}/dashboard`, { replace: true });
+      if (await login(v.email, v.password, v.remember)) navigate(`${SA}/dashboard`, { replace: true });
     } catch (err) {
       setError(err.message);
     }
@@ -57,14 +60,35 @@ export function SuperAdminLogin() {
         <h1>Platform sign in</h1>
         <p>For the platform owner only. Clinic staff sign in on their clinic’s own login page.</p>
         <Field label="Email">{(p) => <input {...p} className="in" type="email" autoComplete="username" value={v.email} onChange={(e) => setV({ ...v, email: e.target.value })} />}</Field>
-        <Field label="Password">{(p) => <input {...p} className="in" type="password" autoComplete="current-password" value={v.password} onChange={(e) => setV({ ...v, password: e.target.value })} />}</Field>
+        <Field label="Password">{(p) => <PasswordInput {...p} value={v.password} onChange={(e) => setV({ ...v, password: e.target.value })} />}</Field>
+        <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <label className="check">
+            <input type="checkbox" checked={v.remember} onChange={(e) => setV({ ...v, remember: e.target.checked })} />
+            Remember me for 14 days
+          </label>
+          <button type="button" className="linkish" aria-expanded={forgot} onClick={() => setForgot((f) => !f)}>
+            Forgot password?
+          </button>
+        </div>
+        {forgot && (
+          <div className="banner" role="status">
+            The platform owner’s password is reset on the server: set a new <span className="code">SUPER_ADMIN_PASSWORD</span> in the hosting settings and run the seed with <span className="code">--reset-owner</span>, or ask your developer.
+          </div>
+        )}
         {error && (
           <div className="banner err" role="alert">
             {error}
           </div>
         )}
-        <button className="btn pri" style={{ height: 48 }} disabled={busy}>
-          {busy ? 'Signing in…' : 'Sign in'}
+        <button className="btn pri" style={{ height: 48 }} disabled={busy} aria-busy={busy}>
+          {busy ? (
+            <>
+              <span className="spin" aria-hidden="true" />
+              Signing in…
+            </>
+          ) : (
+            'Sign in'
+          )}
         </button>
         <p className="note">Sign-in attempts are limited and logged.</p>
       </form>
@@ -344,7 +368,10 @@ export function CreateClinic() {
     setBusy(true);
     setErrors({});
     try {
-      setDone(await api.post('/super-admin/clinics', v));
+      // The temporary password is made here and shown once; the server only keeps its hash.
+      const adminPassword = makeTempPassword();
+      const r = await api.post('/super-admin/clinics', { ...v, adminPassword });
+      setDone({ ...r, temporaryPassword: adminPassword });
     } catch (err) {
       setErrors({ ...err.fields, form: err.message });
     }
@@ -358,9 +385,9 @@ export function CreateClinic() {
             <b>{done.clinic.name}</b> is live at <span className="code">{done.clinic.address}</span>.
           </div>
           <dl className="kv">
-            <dt>Clinic admin</dt>
+            <dt>Primary Clinic Admin</dt>
             <dd>
-              {done.admin.name} · {done.admin.email}
+              {done.admin.name} · {done.admin.email} <span className="lockbadge">Primary Admin 🔒</span>
             </dd>
             <dt>Temporary password</dt>
             <dd className="row" style={{ gap: 8 }}>
@@ -374,7 +401,7 @@ export function CreateClinic() {
             <dt>Clinic login</dt>
             <dd className="code">{done.clinic.address}/login</dd>
           </dl>
-          <p className="note">Share the password in person or by phone. It’s shown only this once; the admin must change it at first sign-in.</p>
+          <p className="note">Share the password in person or by phone. It’s shown only this once; the admin must change it at first sign-in. This account is locked: only you (Super Admin) can change, reset, disable or replace it.</p>
           <div className="row">
             <Link className="btn pri" to={`${SA}/clinics/${done.clinic.id}`}>
               Open clinic
@@ -408,7 +435,7 @@ export function CreateClinic() {
           <Field label="Full name" error={errors.adminName} className="grow">{(p) => <input {...p} className="in" value={v.adminName} onChange={set('adminName')} />}</Field>
           <Field label="Email" error={errors.adminEmail} className="grow">{(p) => <input {...p} className="in" type="email" value={v.adminEmail} onChange={set('adminEmail')} />}</Field>
         </div>
-        <p className="note">A temporary password is created and shown once. The admin then brands the clinic, adds doctors and services, and invites staff.</p>
+        <p className="note">This person becomes the clinic’s Primary Clinic Admin (locked: only you can change it). A temporary password is made and shown once. The admin then brands the clinic, adds doctors and services, and adds staff.</p>
         {errors.form && <div className="banner err">{errors.form}</div>}
         <div className="row">
           <Link className="btn" to={`${SA}/clinics`}>
@@ -439,6 +466,7 @@ export function ClinicDetail({ id }) {
   const [mods, setMods] = useState(null);
   const [na, setNa] = useState({ name: '', email: '' });
   const [naErr, setNaErr] = useState({});
+  const [primOpen, setPrimOpen] = useState(false);
   const c = data?.clinic;
   useEffect(() => {
     if (c) setEdit({ name: c.name, slug: c.slug, customDomain: c.customDomain });
@@ -473,14 +501,26 @@ export function ClinicDetail({ id }) {
     }, status === 'active' ? 'Clinic activated' : 'Clinic suspended. Its accounts are signed out.');
   const reset = (u) =>
     run(async () => {
-      setTemp({ name: u.name, password: (await api.post(`/super-admin/clinics/${id}/users/${u.id}/reset-password`)).temporaryPassword });
+      if (u.isPrimaryAdmin && !window.confirm(`Reset the password of ${u.name}, the Primary Clinic Admin? Their open sessions end.`)) return;
+      const password = makeTempPassword();
+      await api.post(`/super-admin/clinics/${id}/users/${u.id}/reset-password`, { password, mustChangePassword: true });
+      setTemp({ name: u.name, password });
     });
-  const access = (u) => run(() => api.patch(`/super-admin/clinics/${id}/users/${u.id}`, { active: !u.active }), u.active ? `${u.name} can no longer sign in` : `${u.name} can sign in again`);
+  const access = (u) =>
+    run(async () => {
+      try {
+        await api.patch(`/super-admin/clinics/${id}/users/${u.id}`, { active: !u.active });
+      } catch (err) {
+        if (err.code !== 'last_admin' || !window.confirm(`${err.message}\n\nDisable ${u.name} anyway?`)) throw err;
+        await api.patch(`/super-admin/clinics/${id}/users/${u.id}`, { active: false, force: true });
+      }
+    }, u.active ? `${u.name} can no longer sign in` : `${u.name} can sign in again`);
   const addAdmin = async (e) => {
     e.preventDefault();
     try {
-      const r = await api.post(`/super-admin/clinics/${id}/admins`, na);
-      setTemp({ name: r.user.name, password: r.temporaryPassword });
+      const password = makeTempPassword();
+      const r = await api.post(`/super-admin/clinics/${id}/admins`, { ...na, password });
+      setTemp({ name: r.user.name, password });
       setNa({ name: '', email: '' });
       setNaErr({});
       reload();
@@ -546,7 +586,7 @@ export function ClinicDetail({ id }) {
                         {data.users.map((u) => (
                           <tr key={u.id}>
                             <td data-l="Name">
-                              <b>{u.name}</b>
+                              <b>{u.name}</b> {u.isPrimaryAdmin && <span className="lockbadge" title="Only you can change, reset, disable or replace this account">Primary Admin 🔒</span>}
                               <div className="meta">{u.email}</div>
                             </td>
                             <td data-l="Last sign-in" className="nw">
@@ -567,6 +607,13 @@ export function ClinicDetail({ id }) {
                       </tbody>
                     </table>
                   </div>
+                  <div className="pad row" style={{ borderTop: '1px solid var(--line)', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <span className="meta">The Primary Clinic Admin is locked inside the clinic. Only you can change who it is.</span>
+                    <button className="btn sm" onClick={() => setPrimOpen(true)}>
+                      Change primary admin
+                    </button>
+                  </div>
+                  <ChangePrimaryDialog open={primOpen} onClose={() => setPrimOpen(false)} clinicId={id} staff={data.staff ?? []} onDone={(m, t) => (setPrimOpen(false), t && setTemp(t), setMsg(m), reload())} />
                   <form className="pad stack" style={{ borderTop: '1px solid var(--line)' }} onSubmit={addAdmin} noValidate>
                     <b style={{ color: 'var(--ink)' }}>Add a Clinic Admin</b>
                     <div className="row">
@@ -624,7 +671,7 @@ export function ClinicDetail({ id }) {
                   <h2 style={{ fontSize: 18 }}>Access</h2>
                   {c.status === 'active' ? (
                     <>
-                      <p style={{ margin: 0 }}>Suspending signs everyone in this clinic out, blocks sign-in (“Your account is suspended. Please contact support.”) and takes the website offline. Data is kept.</p>
+                      <p style={{ margin: 0 }}>Suspending signs everyone in this clinic out, blocks sign-in (“This clinic is suspended. Please contact support.”) and takes the website offline. Data is kept.</p>
                       <button className="btn danger" style={{ alignSelf: 'flex-start' }} onClick={() => setSuspendOpen(true)}>
                         Suspend clinic
                       </button>
@@ -782,9 +829,9 @@ export function SaAccount() {
     <PlatformLayout title="My account" sub={user?.email}>
       <form className="card pad stack" style={{ maxWidth: 520 }} onSubmit={submit} noValidate>
         <h2 style={{ fontSize: 18 }}>Change your password</h2>
-        <Field label="Current password" error={err.current}>{(p) => <input {...p} className="in" type="password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />}</Field>
-        <Field label="New password" error={err.next} hint="At least 12 characters.">{(p) => <input {...p} className="in" type="password" autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />}</Field>
-        <Field label="Repeat new password" error={err.repeat}>{(p) => <input {...p} className="in" type="password" autoComplete="new-password" value={pw.repeat} onChange={(e) => setPw({ ...pw, repeat: e.target.value })} />}</Field>
+        <Field label="Current password" error={err.current}>{(p) => <PasswordInput {...p} value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />}</Field>
+        <Field label="New password" error={err.next} hint="At least 12 characters, with letters and numbers.">{(p) => <PasswordInput {...p} strength autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />}</Field>
+        <Field label="Repeat new password" error={err.repeat}>{(p) => <PasswordInput {...p} autoComplete="new-password" value={pw.repeat} onChange={(e) => setPw({ ...pw, repeat: e.target.value })} />}</Field>
         {err.form && <div className="banner err">{err.form}</div>}
         {ok && (
           <div className="banner" role="status">
@@ -796,5 +843,98 @@ export function SaAccount() {
         </button>
       </form>
     </PlatformLayout>
+  );
+}
+
+/** Super Admin: make someone else the clinic's Primary Clinic Admin (an existing account, or a new person). */
+function ChangePrimaryDialog({ open, onClose, clinicId, staff, onDone }) {
+  const current = staff.find((x) => x.isPrimaryAdmin);
+  const [mode, setMode] = useState('existing');
+  const [userId, setUserId] = useState('');
+  const [nu, setNu] = useState({ name: '', email: '' });
+  const [oldRole, setOldRole] = useState('clinic_admin');
+  const [disableOld, setDisableOld] = useState(false);
+  const [err, setErr] = useState({});
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (open) (setUserId(''), setNu({ name: '', email: '' }), setErr({}), setOldRole('clinic_admin'), setDisableOld(false));
+  }, [open]);
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const password = mode === 'new' ? makeTempPassword() : undefined;
+      const r = await api.post(`/super-admin/clinics/${clinicId}/primary-admin`, mode === 'new' ? { ...nu, password, oldRole, disableOld } : { userId, oldRole, disableOld });
+      onDone(`${r.primaryAdmin.name} is now the Primary Clinic Admin.`, password ? { name: r.primaryAdmin.name, password } : null);
+    } catch (e2) {
+      setErr({ ...e2.fields, form: e2.message });
+    }
+    setBusy(false);
+  };
+  return (
+    <Dialog open={open} onClose={onClose} label="Change primary admin">
+      <form className="pad stack" onSubmit={submit} noValidate>
+        <h2 style={{ fontSize: 18, margin: 0 }}>Change the Primary Clinic Admin</h2>
+        <p style={{ margin: 0 }}>
+          Now: <b>{current ? `${current.name} · ${current.email}` : 'none'}</b>. The new person gets the Clinic Admin role and the lock. This is recorded in both audit logs.
+        </p>
+        <div className="chips" role="radiogroup" aria-label="Who">
+          <button type="button" className="chip" aria-pressed={mode === 'existing'} onClick={() => setMode('existing')}>
+            Someone in the clinic
+          </button>
+          <button type="button" className="chip" aria-pressed={mode === 'new'} onClick={() => setMode('new')}>
+            A new person
+          </button>
+        </div>
+        {mode === 'existing' ? (
+          <Field label="Staff member" error={err.userId}>
+            {(p) => (
+              <select {...p} className="in" value={userId} onChange={(e) => setUserId(e.target.value)}>
+                <option value="">Choose…</option>
+                {staff
+                  .filter((x) => !x.isPrimaryAdmin)
+                  .map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name} · {x.roleLabel}
+                      {x.active ? '' : ' (disabled)'}
+                    </option>
+                  ))}
+              </select>
+            )}
+          </Field>
+        ) : (
+          <div className="row">
+            <Field label="Full name" error={err.name} className="grow">{(p) => <input {...p} className="in" value={nu.name} onChange={(e) => setNu({ ...nu, name: e.target.value })} />}</Field>
+            <Field label="Email" error={err.email} className="grow">{(p) => <input {...p} className="in" type="email" value={nu.email} onChange={(e) => setNu({ ...nu, email: e.target.value })} />}</Field>
+          </div>
+        )}
+        {current && (
+          <>
+            <Field label={`${current.name} afterwards`}>
+              {(p) => (
+                <select {...p} className="in" value={oldRole} onChange={(e) => setOldRole(e.target.value)}>
+                  <option value="clinic_admin">Stays a Clinic Admin (not locked)</option>
+                  <option value="receptionist">Becomes Receptionist</option>
+                  <option value="doctor">Becomes Doctor</option>
+                  <option value="accountant">Becomes Accountant</option>
+                </select>
+              )}
+            </Field>
+            <label className="check">
+              <input type="checkbox" checked={disableOld} onChange={(e) => setDisableOld(e.target.checked)} /> Also turn off {current.name}’s access
+            </label>
+          </>
+        )}
+        {err.form && <div className="banner err">{err.form}</div>}
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn pri" disabled={busy || (mode === 'existing' && !userId)}>
+            {busy ? 'Saving…' : 'Make primary admin'}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

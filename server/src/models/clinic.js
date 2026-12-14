@@ -94,7 +94,7 @@ export const ClinicSettings = model('ClinicSettings', settingsSchema);
 const assetSchema = new Schema(
   {
     clinic: { type: Schema.Types.ObjectId, ref: 'Clinic', required: true, index: true },
-    kind: { type: String, enum: ['logo', 'favicon', 'banner', 'doctor', 'signature', 'patient', 'document', 'radiology'], required: true },
+    kind: { type: String, enum: ['logo', 'favicon', 'banner', 'doctor', 'signature', 'patient', 'document', 'radiology', 'staff'], required: true },
     mime: { type: String, required: true },
     size: { type: Number, required: true },
     data: { type: String, required: true, select: false }, // base64; swap services/storage.js for S3 at scale

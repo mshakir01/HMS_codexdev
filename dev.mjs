@@ -57,6 +57,18 @@ if (!existsSync(envFile)) {
   );
   say('Created server/.env with local development settings.');
 }
+// A .env copied from .env.example has empty secrets: fill them with local development values.
+{
+  const fill = { JWT_SECRET: randomBytes(32).toString('hex'), SUPER_ADMIN_EMAIL: 'owner@platform.example', SUPER_ADMIN_PASSWORD: 'Owner-Pass-2026', SEED_ADMIN_PASSWORD: 'HmsDemo-2026', MONGODB_URI: 'mongodb://127.0.0.1:27017/hms' };
+  let text = readFileSync(envFile, 'utf8');
+  const added = [];
+  for (const [k, v] of Object.entries(fill)) {
+    const re = new RegExp(`^${k}=[ \\t]*$`, "m");
+    if (re.test(text)) (text = text.replace(re, `${k}=${v}`), added.push(k));
+    else if (!new RegExp(`^${k}=`, 'm').test(text)) (text += `${text.endsWith('\n') ? '' : '\n'}${k}=${v}\n`, added.push(k));
+  }
+  if (added.length) (writeFileSync(envFile, text), say(`Filled empty settings in server/.env: ${added.join(', ')}.`));
+}
 const env = Object.fromEntries(
   readFileSync(envFile, 'utf8')
     .split('\n')

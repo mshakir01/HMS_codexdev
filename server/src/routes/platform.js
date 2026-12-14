@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
@@ -11,12 +10,14 @@ import { MODULES as MODULE_INFO, SUPER_ADMIN, ROLE_LABELS } from '../auth/permis
 import { loadSettings } from '../tenancy/resolve.js';
 import { logActivity } from '../services/activity.js';
 import { config } from '../config.js';
+import { newPassword } from '../lib/password.js';
+import { primaryAdminOf, setPrimaryAdmin } from '../services/primary-admin.js';
+import { CLINIC_ROLES } from '../models/index.js';
 
 /** Super Admin: every clinic on the platform. Platform events are logged with no clinic. */
 const r = Router();
 
 const id = z.object({ id: z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id') });
-const tempPassword = () => crypto.randomBytes(9).toString('base64url');
 const slug = z
   .string()
   .trim()
@@ -88,6 +89,8 @@ const createBody = z.object({
   ownerName: z.string().trim().max(80).optional().default(''),
   adminName: z.string().trim().min(2, 'Enter the admin’s name').max(80),
   adminEmail: z.string().trim().toLowerCase().email('Check the email'),
+  // Made in the Super Admin's browser and shown there once; the API never sends passwords back.
+  adminPassword: newPassword,
 });
 
 /** Creates the clinic, its settings (defaults) and its first Clinic Admin. */
@@ -102,10 +105,9 @@ r.post(
     const clinic = await Clinic.create({ name: b.name, slug: b.slug, customDomain: b.customDomain || undefined, createdBy: req.user.id });
     try {
       await ClinicSettings.create({ clinic: clinic._id, profile: { ownerName: b.ownerName } });
-      const password = tempPassword();
-      const admin = await User.create({ clinic: clinic._id, name: b.adminName, email: b.adminEmail, role: 'clinic_admin', passwordHash: await bcrypt.hash(password, 12), mustChangePassword: true });
-      await platformLog(req, { action: 'clinic.create', label: 'Created clinic', detail: `${clinic.name} · ${clinic.slug}` });
-      res.status(201).json({ clinic: toClinic(clinic.toObject()), admin: { id: String(admin._id), name: admin.name, email: admin.email }, temporaryPassword: password });
+      const admin = await User.create({ clinic: clinic._id, name: b.adminName, email: b.adminEmail, role: 'clinic_admin', isPrimaryAdmin: true, passwordHash: await bcrypt.hash(b.adminPassword, 12), mustChangePassword: true });
+      await platformLog(req, { action: 'clinic.create', label: 'Created clinic', detail: `${clinic.name} · ${clinic.slug} · primary admin ${admin.email}` });
+      res.status(201).json({ clinic: toClinic(clinic.toObject()), admin: { id: String(admin._id), name: admin.name, email: admin.email, isPrimaryAdmin: true } });
     } catch (e) {
       // Leave nothing half-made if settings or the admin could not be created.
       await Promise.all([ClinicSettings.deleteMany({ clinic: clinic._id }), User.deleteMany({ clinic: clinic._id }), Clinic.deleteOne({ _id: clinic._id })]);
@@ -120,14 +122,20 @@ r.get(
   ah(async (req, res) => {
     const c = await Clinic.findById(req.params.id).lean();
     if (!c || c.status === 'deleted') throw notFound('Clinic not found');
-    const [stats, admins, recent] = await Promise.all([
+    const primary = await primaryAdminOf(c._id);
+    const [stats, admins, staff, recent] = await Promise.all([
       statsByClinic([c._id]),
-      User.find({ clinic: c._id, role: 'clinic_admin' }).sort({ name: 1 }).lean(),
+      User.find({ clinic: c._id, role: 'clinic_admin', deletedAt: { $exists: false } }).sort({ name: 1 }).lean(),
+      User.find({ clinic: c._id, deletedAt: { $exists: false } }).select('name email role active').sort({ name: 1 }).limit(500).lean(),
       Activity.find({ clinic: c._id }).sort({ at: -1 }).limit(8).lean(),
     ]);
+    const isP = (u) => Boolean(primary && String(primary._id) === String(u._id));
     res.json({
       clinic: toClinic(c, stats),
-      users: admins.map((u) => ({ id: String(u._id), name: u.name, email: u.email, role: u.role, roleLabel: ROLE_LABELS[u.role], active: u.active, lastSignInAt: u.lastSignInAt ?? null })),
+      users: admins
+        .sort((a, b) => isP(b) - isP(a))
+        .map((u) => ({ id: String(u._id), name: u.name, email: u.email, role: u.role, roleLabel: ROLE_LABELS[u.role], active: u.active, isPrimaryAdmin: isP(u), lastSignInAt: u.lastSignInAt ?? null })),
+      staff: staff.map((u) => ({ id: String(u._id), name: u.name, email: u.email, roleLabel: ROLE_LABELS[u.role], active: u.active, isPrimaryAdmin: isP(u) })),
       recent: recent.map((a) => ({ at: a.at, who: a.actorName, label: a.label, detail: a.detail || '' })),
       modules: await modulesView(c._id),
     });
@@ -191,52 +199,104 @@ r.delete(
   }),
 );
 
+/** Every Super Admin change to a Primary Clinic Admin goes into both audit logs. */
+async function primaryLog(req, clinicId, label, detail) {
+  await platformLog(req, { action: 'clinic.primary', label, detail });
+  await logActivity(req, { action: 'security.primary', label: `${label} (by the platform owner)`, detail, clinic: clinicId, actorName: 'Platform owner' });
+}
+
 r.post(
   '/clinics/:id/users/:userId/reset-password',
-  validate({ params: id.extend({ userId: id.shape.id }) }),
+  validate({ params: id.extend({ userId: id.shape.id }), body: z.object({ password: newPassword, mustChangePassword: z.boolean().default(true) }) }),
   ah(async (req, res) => {
-    const u = await User.findOne({ _id: req.params.userId, clinic: req.params.id });
+    const u = await User.findOne({ _id: req.params.userId, clinic: req.params.id, deletedAt: { $exists: false } });
     if (!u) throw notFound('Account not found in this clinic');
-    const password = tempPassword();
-    u.passwordHash = await bcrypt.hash(password, 12);
-    u.mustChangePassword = true;
+    const primary = await primaryAdminOf(req.params.id);
+    u.passwordHash = await bcrypt.hash(req.body.password, 12);
+    u.mustChangePassword = req.body.mustChangePassword;
     u.passwordChangedAt = new Date(); // signs out their open sessions
-    u.active = true;
     await u.save();
-    await platformLog(req, { action: 'clinic.reset', label: 'Reset clinic password', detail: `${u.name} · ${u.email}` });
-    await logActivity(req, { action: 'staff.reset', label: 'Password reset by the platform owner', detail: u.name, clinic: req.params.id, actorName: 'Platform owner' });
-    res.json({ temporaryPassword: password });
+    if (primary && String(primary._id) === String(u._id)) await primaryLog(req, req.params.id, 'Reset Primary Clinic Admin password', `${u.name} · ${u.email}`);
+    else {
+      await platformLog(req, { action: 'clinic.reset', label: 'Reset clinic password', detail: `${u.name} · ${u.email}` });
+      await logActivity(req, { action: 'staff.reset', label: 'Password reset by the platform owner', detail: u.name, clinic: req.params.id, actorName: 'Platform owner' });
+    }
+    res.json({ ok: true });
+  }),
+);
+
+/**
+ * Changes who the Primary Clinic Admin is: an existing account of the clinic (userId), or a new
+ * person (name, email, password). The old primary admin keeps the Clinic Admin role unless
+ * `oldRole` names another role, or `disableOld` turns their access off.
+ */
+r.post(
+  '/clinics/:id/primary-admin',
+  validate({
+    params: id,
+    body: z
+      .object({
+        userId: id.shape.id.optional(),
+        name: z.string().trim().min(2, 'Enter the full name').max(80).optional(),
+        email: z.string().trim().toLowerCase().email('Check the email').optional(),
+        password: newPassword.optional(),
+        oldRole: z.enum(CLINIC_ROLES).optional(),
+        disableOld: z.boolean().default(false),
+      })
+      .refine((b) => b.userId || (b.name && b.email && b.password), { message: 'Choose a staff member, or enter the new admin’s name, email and password', path: ['userId'] }),
+  }),
+  ah(async (req, res) => {
+    const c = await Clinic.findById(req.params.id).lean();
+    if (!c || c.status === 'deleted') throw notFound('Clinic not found');
+    const b = req.body;
+    let next;
+    if (b.userId) {
+      next = await User.findOne({ _id: b.userId, clinic: c._id, deletedAt: { $exists: false } }).lean();
+      if (!next) throw notFound('Choose a staff member of this clinic');
+    } else {
+      if (await User.exists({ email: b.email })) throw new HttpError(409, 'Someone already uses this email', { field: 'email' });
+      next = (await User.create({ clinic: c._id, name: b.name, email: b.email, role: 'clinic_admin', passwordHash: await bcrypt.hash(b.password, 12), mustChangePassword: true })).toObject();
+    }
+    const { before, after } = await setPrimaryAdmin(c._id, next._id, { demoteTo: b.oldRole && b.oldRole !== 'clinic_admin' ? b.oldRole : undefined });
+    if (before && String(before._id) !== String(after._id) && b.disableOld) await User.updateOne({ _id: before._id }, { $set: { active: false } });
+    await primaryLog(req, c._id, 'Changed Primary Clinic Admin', `${before ? `${before.name} (${before.email})` : 'none'} → ${after.name} (${after.email})${b.oldRole && b.oldRole !== 'clinic_admin' ? ` · old admin now ${ROLE_LABELS[b.oldRole]}` : ''}${b.disableOld ? ' · old admin disabled' : ''}`);
+    res.json({ primaryAdmin: { id: String(after._id), name: after.name, email: after.email } });
   }),
 );
 
 /** Adds another Clinic Admin to a clinic. */
 r.post(
   '/clinics/:id/admins',
-  validate({ params: id, body: z.object({ name: z.string().trim().min(2, 'Enter the full name').max(80), email: z.string().trim().toLowerCase().email('Check the email') }) }),
+  validate({ params: id, body: z.object({ name: z.string().trim().min(2, 'Enter the full name').max(80), email: z.string().trim().toLowerCase().email('Check the email'), password: newPassword }) }),
   ah(async (req, res) => {
     const c = await Clinic.findById(req.params.id).lean();
     if (!c) throw notFound('Clinic not found');
     if (await User.exists({ email: req.body.email })) throw new HttpError(409, 'Someone already uses this email', { field: 'email' });
-    const password = tempPassword();
-    const u = await User.create({ clinic: c._id, ...req.body, role: 'clinic_admin', passwordHash: await bcrypt.hash(password, 12), mustChangePassword: true });
+    const { password, ...rest } = req.body;
+    const u = await User.create({ clinic: c._id, ...rest, role: 'clinic_admin', passwordHash: await bcrypt.hash(password, 12), mustChangePassword: true });
+    await primaryAdminOf(c._id); // make sure the clinic has its locked primary admin
     await platformLog(req, { action: 'clinic.admin', label: 'Added clinic admin', detail: `${u.name} · ${c.name}` });
-    res.status(201).json({ user: { id: String(u._id), name: u.name, email: u.email, role: u.role }, temporaryPassword: password });
+    await logActivity(req, { action: 'staff.add', label: 'Clinic admin added by the platform owner', detail: `${u.name} · ${u.email}`, clinic: c._id, actorName: 'Platform owner' });
+    res.status(201).json({ user: { id: String(u._id), name: u.name, email: u.email, role: u.role } });
   }),
 );
 
 /** Turns a clinic account's access off or on. */
 r.patch(
   '/clinics/:id/users/:userId',
-  validate({ params: id.extend({ userId: id.shape.id }), body: z.object({ active: z.boolean() }) }),
+  validate({ params: id.extend({ userId: id.shape.id }), body: z.object({ active: z.boolean(), force: z.boolean().default(false) }) }),
   ah(async (req, res) => {
-    const u = await User.findOne({ _id: req.params.userId, clinic: req.params.id });
+    const u = await User.findOne({ _id: req.params.userId, clinic: req.params.id, deletedAt: { $exists: false } });
     if (!u) throw notFound('Account not found in this clinic');
-    if (!req.body.active && u.role === 'clinic_admin' && (await User.countDocuments({ clinic: req.params.id, role: 'clinic_admin', active: true })) <= 1) {
-      throw new HttpError(409, 'This is the clinic’s only active admin. Add another admin first, or suspend the clinic.');
+    // Turning off the last active admin leaves nobody to run the clinic: allowed, but only when confirmed.
+    if (!req.body.active && !req.body.force && u.role === 'clinic_admin' && (await User.countDocuments({ clinic: req.params.id, role: 'clinic_admin', active: true, deletedAt: { $exists: false } })) <= 1) {
+      throw new HttpError(409, 'This is the clinic’s only active admin. Nobody will be able to manage the clinic. Confirm to continue, add another admin first, or suspend the clinic instead.', { code: 'last_admin' });
     }
     u.active = req.body.active;
     await u.save();
-    await platformLog(req, { action: 'clinic.access', label: req.body.active ? 'Restored clinic account' : 'Disabled clinic account', detail: `${u.name} · ${u.email}` });
+    const primary = await primaryAdminOf(req.params.id);
+    if (primary && String(primary._id) === String(u._id)) await primaryLog(req, req.params.id, req.body.active ? 'Re-enabled Primary Clinic Admin' : 'Disabled Primary Clinic Admin', `${u.name} · ${u.email}`);
+    else await platformLog(req, { action: 'clinic.access', label: req.body.active ? 'Restored clinic account' : 'Disabled clinic account', detail: `${u.name} · ${u.email}` });
     res.json({ ok: true });
   }),
 );
@@ -296,17 +356,17 @@ export const platformAuth = Router();
 platformAuth.post(
   '/login',
   limiter,
-  validate({ body: z.object({ email: z.string().trim().toLowerCase().email('Enter your email'), password: z.string().min(1, 'Enter your password').max(200) }) }),
+  validate({ body: z.object({ email: z.string().trim().toLowerCase().email('Enter your email'), password: z.string().min(1, 'Enter your password').max(200), remember: z.boolean().optional().default(false) }) }),
   ah(async (req, res) => {
     const user = await User.findOne({ email: req.body.email, role: SUPER_ADMIN }).select('+passwordHash');
     const ok = user ? await bcrypt.compare(req.body.password, user.passwordHash) : await bcrypt.compare(req.body.password, DUMMY);
     if (!user || !ok || !user.active) {
       await platformLog(req, { action: 'auth.failed', label: 'Failed Super Admin sign-in', detail: req.body.email, actorName: req.body.email });
-      throw new HttpError(401, 'Email or password is not right');
+      throw new HttpError(401, 'Wrong email or password', { code: 'wrong_password' });
     }
     user.lastSignInAt = new Date();
     await user.save();
-    issueSession(res, user, 'platform');
+    issueSession(res, user, 'platform', { remember: req.body.remember });
     await platformLog({ ip: req.ip }, { action: 'auth.signin', label: 'Super Admin signed in', detail: req.get('user-agent')?.slice(0, 80), actorName: user.name });
     res.json({ ok: true });
   }),
@@ -319,7 +379,7 @@ platformAuth.get('/me', requireSuperAdminAuth, (req, res) => res.json({ user: re
 platformAuth.post(
   '/password',
   requireSuperAdminAuth,
-  validate({ body: z.object({ current: z.string().min(1, 'Enter your current password'), next: z.string().min(12, 'Use at least 12 characters').max(200), repeat: z.string() }).refine((v) => v.next === v.repeat, { message: 'The new passwords do not match', path: ['repeat'] }) }),
+  validate({ body: z.object({ current: z.string().min(1, 'Enter your current password'), next: newPassword.refine((v) => v.length >= 12, 'The platform owner’s password needs at least 12 characters'), repeat: z.string() }).refine((v) => v.next === v.repeat, { message: 'The new passwords do not match', path: ['repeat'] }) }),
   ah(async (req, res) => {
     const user = await User.findById(req.user.id).select('+passwordHash');
     if (!(await bcrypt.compare(req.body.current, user.passwordHash))) throw new HttpError(400, 'Current password is not right', { field: 'current' });
@@ -327,7 +387,7 @@ platformAuth.post(
     user.mustChangePassword = false;
     user.passwordChangedAt = new Date();
     await user.save();
-    issueSession(res, user, 'platform'); // other sessions end; this one continues
+    issueSession(res, user, 'platform', { remember: req.remembered }); // other sessions end; this one continues
     await platformLog(req, { action: 'auth.password', label: 'Super Admin changed password' });
     res.json({ ok: true });
   }),

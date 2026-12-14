@@ -1,13 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, qs } from '../lib/api.js';
 import { useAuth, useUi } from '../lib/context.jsx';
 import { useAsync, useDebounced } from '../lib/hooks.js';
-import { useRouter } from '../lib/router.jsx';
 import { fmtDateTime, fmtDay, pkr } from '../lib/format.js';
 import { Layout } from '../components/Layout.jsx';
 import { Empty, ErrorBanner, Field, Dialog, Pill, SearchBox, Kpi, Alerts, Icon, ICONS } from '../components/ui.jsx';
-import { PatientPicker } from '../features/PatientForm.jsx';
-import { METHODS } from './Billing.jsx';
+import { PosCounter, Purchases, PharmacyReports, ImportDialog, ReceiptActions, POS_METHODS } from './Pharmacy.jsx';
 
 const FORMS = ['Tablet', 'Capsule', 'Syrup', 'Suspension', 'Injection', 'Drops', 'Inhaler', 'Cream', 'Ointment', 'Sachet', 'Infusion', 'Supply', 'Other'];
 
@@ -23,7 +21,10 @@ function StockPage({ store }) {
   const mod = store === 'pharmacy' ? 'pharmacy' : 'inventory';
   const { user } = useAuth();
   const can = (a) => Boolean(user?.permissions?.includes(`${mod}.${a}`));
-  const tabs = store === 'pharmacy' ? [['rx', 'Prescriptions'], ...(can('create') ? [['sale', 'Counter sale']] : []), ['stock', 'Stock'], ...(can('create') ? [['receive', 'Receive stock']] : []), ['sales', 'Sales']] : [['stock', 'Stock'], ...(can('create') ? [['receive', 'Receive stock']] : []), ...(can('edit') ? [['issue', 'Issue to department']] : [])];
+  const tabs =
+    store === 'pharmacy'
+      ? [...(can('create') ? [['sale', 'Counter (POS)']] : []), ['rx', 'Prescriptions'], ['stock', 'Stock'], ...(can('purchase') ? [['purchases', 'Purchases']] : []), ['sales', 'Sales'], ...(can('reports') ? [['reports', 'Reports']] : [])]
+      : [['stock', 'Stock'], ...(can('create') ? [['receive', 'Receive stock']] : []), ...(can('edit') ? [['issue', 'Issue to department']] : [])];
   const [tab, setTab] = useState(tabs[0][0]);
   return (
     <Layout title={store === 'pharmacy' ? 'Pharmacy' : 'Inventory'} sub={store === 'pharmacy' ? 'Dispense prescriptions, counter sales and medicine stock, earliest expiry first.' : 'Consumables and supplies: receive, issue to departments and track stock.'}>
@@ -37,7 +38,9 @@ function StockPage({ store }) {
           ))}
         </div>
         {tab === 'rx' && <RxQueue />}
-        {tab === 'sale' && <CounterSale />}
+        {tab === 'sale' && <PosCounter />}
+        {tab === 'purchases' && <Purchases base={base} Receive={Receive} />}
+        {tab === 'reports' && <PharmacyReports />}
         {tab === 'stock' && <StockList base={base} store={store} can={can} />}
         {tab === 'receive' && <Receive base={base} store={store} onDone={() => setTab('stock')} />}
         {tab === 'sales' && <Sales can={can} />}
@@ -65,27 +68,37 @@ function StockList({ base, store, can }) {
   const [show, setShow] = useState('all');
   const [search, setSearch] = useState('');
   const q = useDebounced(search);
-  const { data, error, reload } = useAsync(() => api.get(`${base}/items${qs({ q, show })}`), [base, q, show, ui.version]);
+  const [kind, days] = show.startsWith('expiring') ? ['expiring', show.split(':')[1] || 90] : [show, 90];
+  const { data, error, reload } = useAsync(() => api.get(`${base}/items${qs({ q, show: kind, days })}`), [base, q, show, ui.version]);
   const [open, setOpen] = useState(null);
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
   return (
     <>
       <div className="row">
-        <SearchBox value={search} onChange={setSearch} placeholder="Name, generic or barcode" />
+        <SearchBox value={search} onChange={setSearch} placeholder="Brand, generic, company or barcode" />
         <Field label="Show">
           {(p) => (
             <select {...p} className="in" value={show} onChange={(e) => setShow(e.target.value)}>
               <option value="all">Everything</option>
               <option value="in_stock">In stock</option>
               <option value="low">Low stock</option>
-              <option value="expiring">Expiring in 90 days</option>
+              <option value="expiring:30">Expiring in 30 days</option>
+              <option value="expiring:60">Expiring in 60 days</option>
+              <option value="expiring:90">Expiring in 90 days</option>
               <option value="expired">Has expired batches</option>
+              <option value="inactive">Not stocked any more</option>
             </select>
           )}
         </Field>
-        {can('create') && (
+        {can('edit') && store === 'pharmacy' && (
+          <button className="btn" style={{ alignSelf: 'flex-end' }} onClick={() => setImporting(true)}>
+            Import Excel / CSV
+          </button>
+        )}
+        {can('edit') && (
           <button className="btn navy" style={{ alignSelf: 'flex-end' }} onClick={() => setAdding(true)}>
-            <Icon d={ICONS.plus} size={16} /> New item
+            <Icon d={ICONS.plus} size={16} /> {store === 'pharmacy' ? 'New medicine' : 'New item'}
           </button>
         )}
       </div>
@@ -97,6 +110,7 @@ function StockList({ base, store, can }) {
               <tr>
                 <th>Item</th>
                 <th>Form</th>
+                <th>Rack</th>
                 <th className="num">On hand</th>
                 <th>Earliest expiry</th>
                 <th className="num">Sale price</th>
@@ -108,9 +122,13 @@ function StockList({ base, store, can }) {
                 <tr key={i.id} className="click" tabIndex={0} onClick={() => setOpen(i.id)} onKeyDown={(e) => e.key === 'Enter' && setOpen(i.id)}>
                   <td data-l="Item">
                     <b>{i.name} {i.strength}</b> {!i.active && <Pill tone="muted">Not stocked</Pill>}
-                    <div className="meta">{[i.generic, i.category].filter(Boolean).join(' · ')}</div>
+                    <div className="meta">{[i.generic, i.manufacturer, i.category].filter(Boolean).join(' · ')}</div>
                   </td>
-                  <td data-l="Form">{i.form}</td>
+                  <td data-l="Form">
+                    {i.form}
+                    {i.packSize > 1 && <div className="meta">Pack of {i.packSize}</div>}
+                  </td>
+                  <td data-l="Rack">{i.rack || '—'}</td>
                   <td data-l="On hand" className="num">
                     {i.onHand} <span className="meta">{i.unit}</span>
                   </td>
@@ -133,20 +151,30 @@ function StockList({ base, store, can }) {
       </section>
       <ItemDialog base={base} id={open} onClose={() => setOpen(null)} can={can} />
       <NewItemDialog base={base} store={store} open={adding} onClose={() => setAdding(false)} />
+      {store === 'pharmacy' && <ImportDialog base={base} open={importing} onClose={() => setImporting(false)} />}
     </>
   );
 }
+
+const ADJ_KINDS = [
+  ['count', 'Count correction (+ or −)'],
+  ['damaged', 'Damaged'],
+  ['lost', 'Lost / missing'],
+  ['expired', 'Expired: write off'],
+];
 
 function ItemDialog({ base, id, onClose, can }) {
   const ui = useUi();
   const { data } = useAsync(() => (id ? api.get(`${base}/items/${id}`) : Promise.resolve(null)), [id, ui.version]);
   const [adj, setAdj] = useState(null);
-  const [price, setPrice] = useState('');
+  const [editing, setEditing] = useState(false);
   const [err, setErr] = useState('');
-  useEffect(() => setPrice(data ? String(data.item.salePrice) : ''), [data]);
+  useEffect(() => setEditing(false), [id]);
   const doAdjust = async () => {
     try {
-      await api.post(`${base}/batches/${adj.batch.id}/adjust`, { change: Number(adj.change), reason: adj.reason, expired: adj.expired });
+      const n = Math.abs(Number(adj.change));
+      const change = adj.kind === 'count' ? Number(adj.change) : -n;
+      await api.post(`${base}/batches/${adj.batch.id}/adjust`, { change, reason: adj.reason, kind: adj.kind });
       ui.bump();
       ui.toast('Stock adjusted');
       setAdj(null);
@@ -155,169 +183,233 @@ function ItemDialog({ base, id, onClose, can }) {
       setErr(e.fields?.reason || e.fields?.change || e.message);
     }
   };
-  const savePrice = async () => {
+  const deactivate = async () => {
+    if (!window.confirm(`Stop stocking ${data.item.name}? It stays in reports and history.`)) return;
     try {
-      await api.patch(`${base}/items/${id}`, { salePrice: Number(price) });
+      await api.del(`${base}/items/${id}`);
       ui.bump();
-      ui.toast('Price saved');
+      ui.toast('Medicine deactivated');
     } catch (e) {
       ui.toast(e.message);
     }
   };
+  const it = data?.item;
   return (
     <Dialog open={Boolean(id)} onClose={onClose} label="Stock item" wide>
-      {data && (
-        <div className="pad stack">
-          <div className="row">
-            <h2 style={{ fontSize: 20 }} className="grow">
-              {data.item.name} {data.item.strength} <span className="meta">· {data.item.form}</span>
-            </h2>
-            <button className="btn sm ghost" onClick={onClose}>
-              Close
-            </button>
-          </div>
-          <div className="row">
-            <Kpi label="On hand" value={`${data.item.onHand} ${data.item.unit}`} />
-            {can('edit') && (
-              <span className="row" style={{ alignItems: 'flex-end' }}>
-                <Field label="Sale price">{(p) => <input {...p} className="in" type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} style={{ width: 120 }} />}</Field>
-                <button className="btn" onClick={savePrice}>
-                  Save price
+      {data && editing ? (
+        <ItemForm base={base} store={base === '/pharmacy' ? 'pharmacy' : 'general'} item={it} onClose={() => setEditing(false)} />
+      ) : (
+        data && (
+          <div className="pad stack">
+            <div className="row">
+              <h2 style={{ fontSize: 20 }} className="grow">
+                {it.name} {it.strength} <span className="meta">· {it.form}</span> {!it.active && <Pill tone="muted">Not stocked</Pill>}
+              </h2>
+              {can('edit') && (
+                <button className="btn sm" onClick={() => setEditing(true)}>
+                  Edit details & prices
                 </button>
-              </span>
-            )}
-          </div>
-          <b style={{ color: 'var(--ink)' }}>Batches</b>
-          <div className="scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Batch</th>
-                  <th>Expiry</th>
-                  <th className="num">Left</th>
-                  <th className="num">Received</th>
-                  <th className="num">Cost</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {data.batches.map((b) => (
-                  <tr key={b.id}>
-                    <td>{b.batchNo}</td>
-                    <td>
-                      {fmtDay(b.expiry)} {b.daysToExpiry < 0 ? <Pill tone="bad">Expired</Pill> : b.daysToExpiry <= 90 ? <Pill tone="warn">{b.daysToExpiry} days</Pill> : null}
-                    </td>
-                    <td className="num">{b.qty}</td>
-                    <td className="num">{b.received}</td>
-                    <td className="num">{pkr(b.costPrice)}</td>
-                    <td>
-                      {can('edit') && b.qty > 0 && (
-                        <button className="btn sm ghost" onClick={() => (setAdj({ batch: b, change: b.daysToExpiry < 0 ? -b.qty : '', reason: b.daysToExpiry < 0 ? 'Expired' : '', expired: b.daysToExpiry < 0 }), setErr(''))}>
-                          {b.daysToExpiry < 0 ? 'Write off' : 'Adjust'}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {adj && (
-            <div className="card pad stack" style={{ gap: 10 }}>
-              <b style={{ color: 'var(--ink)' }}>
-                {adj.expired ? 'Write off' : 'Adjust'} batch {adj.batch.batchNo}
-              </b>
-              <div className="row">
-                <Field label="Change (+ add, − remove)">{(p) => <input {...p} className="in" type="number" value={adj.change} onChange={(e) => setAdj({ ...adj, change: e.target.value })} />}</Field>
-                <Field label="Reason" className="grow">{(p) => <input {...p} className="in" value={adj.reason} onChange={(e) => setAdj({ ...adj, reason: e.target.value })} placeholder="e.g. Count correction, broken bottle" />}</Field>
-              </div>
-              {err && <div className="banner err">{err}</div>}
-              <div className="row">
-                <button className="btn" onClick={() => setAdj(null)}>
-                  Cancel
+              )}
+              {can('delete') && it.active && (
+                <button className="btn sm ghost danger" onClick={deactivate}>
+                  Deactivate
                 </button>
-                <button className="btn pri" onClick={doAdjust}>
-                  Save
-                </button>
-              </div>
+              )}
+              <button className="btn sm ghost" onClick={onClose}>
+                Close
+              </button>
             </div>
-          )}
-          <b style={{ color: 'var(--ink)' }}>Recent movements</b>
-          <div className="list card" style={{ maxHeight: 240, overflow: 'auto' }}>
-            {data.moves.length ? (
-              data.moves.map((m, i) => (
-                <div key={i} className="li" style={{ padding: '8px 14px' }}>
-                  <span className="grow">
-                    <b style={{ color: m.qty < 0 ? 'var(--bad)' : 'var(--ok)' }}>{m.qty > 0 ? '+' : ''}{m.qty}</b> · {m.kind}
-                    {m.ref ? ` · ${m.ref}` : ''}
-                    {m.note ? ` · ${m.note}` : ''}
-                  </span>
-                  <span className="meta">
-                    {fmtDateTime(m.at)} · {m.by}
-                  </span>
+            <dl className="kv">
+              <dt>Generic</dt>
+              <dd>{it.generic || '—'}</dd>
+              <dt>Company</dt>
+              <dd>{it.manufacturer || '—'}</dd>
+              <dt>Pack</dt>
+              <dd>
+                {it.packSize} {it.unit}
+                {it.packSize > 1 ? 's' : ''} a pack
+              </dd>
+              <dt>Barcode · rack</dt>
+              <dd>
+                {it.barcode || '—'} · {it.rack || '—'}
+              </dd>
+              <dt>Prices</dt>
+              <dd>
+                Cost {pkr(it.purchasePrice)} · sale {pkr(it.salePrice)} · margin {it.margin}% · discount up to {it.discountLimit}%
+              </dd>
+              <dt>Minimum level</dt>
+              <dd>
+                {it.reorderLevel} {it.unit}
+              </dd>
+            </dl>
+            <div className="row">
+              <Kpi label="On hand" value={`${it.onHand} ${it.unit}`} sub={it.low ? 'Below the minimum level' : undefined} />
+              <Kpi label="Stock value (cost)" value={pkr(it.stockValue)} />
+            </div>
+            <b style={{ color: 'var(--ink)' }}>Batches (sold earliest expiry first)</b>
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Batch</th>
+                    <th>Expiry</th>
+                    <th className="num">Left</th>
+                    <th className="num">Received</th>
+                    <th className="num">Cost</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.batches.map((b) => (
+                    <tr key={b.id}>
+                      <td>{b.batchNo}</td>
+                      <td>
+                        {fmtDay(b.expiry)} {b.daysToExpiry < 0 ? <Pill tone="bad">Expired</Pill> : b.daysToExpiry <= 90 ? <Pill tone="warn">{b.daysToExpiry} days</Pill> : null}
+                      </td>
+                      <td className="num">{b.qty}</td>
+                      <td className="num">{b.received}</td>
+                      <td className="num">{pkr(b.costPrice)}</td>
+                      <td>
+                        {can('edit') && b.qty > 0 && (
+                          <button className="btn sm ghost" onClick={() => (setAdj({ batch: b, kind: b.daysToExpiry < 0 ? 'expired' : 'count', change: b.daysToExpiry < 0 ? String(b.qty) : '', reason: b.daysToExpiry < 0 ? 'Expired' : '' }), setErr(''))}>
+                            {b.daysToExpiry < 0 ? 'Write off' : 'Adjust'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {adj && (
+              <div className="card pad stack" style={{ gap: 10 }}>
+                <b style={{ color: 'var(--ink)' }}>Adjust batch {adj.batch.batchNo}</b>
+                <div className="row">
+                  <Field label="Why">
+                    {(p) => (
+                      <select {...p} className="in" value={adj.kind} onChange={(e) => setAdj({ ...adj, kind: e.target.value })}>
+                        {ADJ_KINDS.map(([k, l]) => (
+                          <option key={k} value={k}>
+                            {l}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </Field>
+                  <Field label={adj.kind === 'count' ? 'Change (+ add, − remove)' : 'Units to remove'}>{(p) => <input {...p} className="in" type="number" value={adj.change} onChange={(e) => setAdj({ ...adj, change: e.target.value })} style={{ width: 120 }} />}</Field>
+                  <Field label="Details" className="grow">{(p) => <input {...p} className="in" value={adj.reason} onChange={(e) => setAdj({ ...adj, reason: e.target.value })} placeholder="e.g. Broken bottle, monthly count" />}</Field>
                 </div>
-              ))
-            ) : (
-              <Empty title="No movements yet" />
+                <p className="note" style={{ margin: 0 }}>Saved in the stock ledger with your name.</p>
+                {err && <div className="banner err">{err}</div>}
+                <div className="row">
+                  <button className="btn" onClick={() => setAdj(null)}>
+                    Cancel
+                  </button>
+                  <button className="btn pri" onClick={doAdjust}>
+                    Save
+                  </button>
+                </div>
+              </div>
             )}
+            <b style={{ color: 'var(--ink)' }}>Recent movements</b>
+            <div className="list card" style={{ maxHeight: 240, overflow: 'auto' }}>
+              {data.moves.length ? (
+                data.moves.map((m, i) => (
+                  <div key={i} className="li" style={{ padding: '8px 14px' }}>
+                    <span className="grow">
+                      <b style={{ color: m.qty < 0 ? 'var(--bad)' : 'var(--ok)' }}>
+                        {m.qty > 0 ? '+' : ''}
+                        {m.qty}
+                      </b>{' '}
+                      · {m.kind.replace('_', ' ')}
+                      {m.ref ? ` · ${m.ref}` : ''}
+                      {m.note ? ` · ${m.note}` : ''}
+                    </span>
+                    <span className="meta">
+                      {fmtDateTime(m.at)} · {m.by}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <Empty title="No movements yet" />
+              )}
+            </div>
           </div>
-        </div>
+        )
       )}
     </Dialog>
   );
 }
 
 function NewItemDialog({ base, store, open, onClose }) {
+  return (
+    <Dialog open={open} onClose={onClose} label="New item">
+      {open && <ItemForm base={base} store={store} onClose={onClose} />}
+    </Dialog>
+  );
+}
+
+/** Add or edit a medicine / stock item, with prices and margin. */
+function ItemForm({ base, store, item, onClose }) {
   const ui = useUi();
-  const blank = { name: '', generic: '', strength: '', form: store === 'pharmacy' ? 'Tablet' : 'Supply', category: '', unit: store === 'pharmacy' ? 'tablet' : 'unit', salePrice: '', reorderLevel: 10 };
-  const [v, setV] = useState(blank);
+  const pharmacy = store === 'pharmacy';
+  const blank = { name: '', generic: '', manufacturer: '', strength: '', form: pharmacy ? 'Tablet' : 'Supply', category: '', unit: pharmacy ? 'tablet' : 'unit', packSize: 1, purchasePrice: '', salePrice: '', discountLimit: 0, reorderLevel: 10, barcode: '', rack: '' };
+  const [v, setV] = useState(() => (item ? Object.fromEntries(Object.keys(blank).map((k) => [k, item[k] ?? blank[k]])) : blank));
   const [errors, setErrors] = useState({});
-  useEffect(() => {
-    if (open) (setV(blank), setErrors({}));
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (k) => (e) => setV({ ...v, [k]: e.target.value });
+  const cost = Number(v.purchasePrice) || 0;
+  const sale = Number(v.salePrice) || 0;
+  const margin = sale > 0 ? Math.round(((sale - cost) / sale) * 1000) / 10 : 0;
   const save = async (e) => {
     e.preventDefault();
+    const body = { ...v, packSize: Number(v.packSize || 1), purchasePrice: cost, salePrice: sale, discountLimit: Number(v.discountLimit || 0), reorderLevel: Number(v.reorderLevel || 0) };
+    for (const k of ['generic', 'manufacturer', 'strength', 'category', 'barcode', 'rack']) if (!body[k]) delete body[k];
     try {
-      await api.post(`${base}/items`, { ...v, salePrice: Number(v.salePrice || 0), reorderLevel: Number(v.reorderLevel || 0) });
+      if (item) await api.patch(`${base}/items/${item.id}`, body);
+      else await api.post(`${base}/items`, body);
       ui.bump();
-      ui.toast('Item added. Receive stock to put it on the shelf.');
+      ui.toast(item ? 'Saved' : 'Added. Receive stock to put it on the shelf.');
       onClose();
     } catch (x) {
       setErrors({ ...x.fields, form: x.message });
     }
   };
   return (
-    <Dialog open={open} onClose={onClose} label="New item">
-      <form className="pad stack" onSubmit={save} noValidate>
-        <h2 style={{ fontSize: 20 }}>{store === 'pharmacy' ? 'New medicine' : 'New stock item'}</h2>
-        <div className="formgrid">
-          <Field label="Name" error={errors.name} className="span2">{(p) => <input {...p} className="in" value={v.name} onChange={set('name')} placeholder={store === 'pharmacy' ? 'e.g. Panadol' : 'e.g. Surgical gloves (M)'} />}</Field>
-          <Field label="Strength">{(p) => <input {...p} className="in" value={v.strength} onChange={set('strength')} placeholder="500 mg" />}</Field>
-          {store === 'pharmacy' && <Field label="Generic name">{(p) => <input {...p} className="in" value={v.generic} onChange={set('generic')} placeholder="Paracetamol" />}</Field>}
-          <Field label="Form">
-            {(p) => (
-              <select {...p} className="in" value={v.form} onChange={set('form')}>
-                {FORMS.map((f) => (
-                  <option key={f}>{f}</option>
-                ))}
-              </select>
-            )}
-          </Field>
-          <Field label="Counted in" hint="e.g. tablet, bottle, box">{(p) => <input {...p} className="in" value={v.unit} onChange={set('unit')} />}</Field>
-          <Field label="Category">{(p) => <input {...p} className="in" value={v.category} onChange={set('category')} />}</Field>
-          <Field label="Sale price per unit" error={errors.salePrice}>{(p) => <input {...p} className="in" type="number" min="0" value={v.salePrice} onChange={set('salePrice')} />}</Field>
-          <Field label="Reorder when at or below">{(p) => <input {...p} className="in" type="number" min="0" value={v.reorderLevel} onChange={set('reorderLevel')} />}</Field>
-        </div>
-        {errors.form && <div className="banner err">{errors.form}</div>}
-        <div className="row" style={{ justifyContent: 'flex-end' }}>
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="btn pri">Add item</button>
-        </div>
-      </form>
-    </Dialog>
+    <form className="pad stack" onSubmit={save} noValidate>
+      <h2 style={{ fontSize: 20 }}>{item ? `Edit ${item.name}` : pharmacy ? 'New medicine' : 'New stock item'}</h2>
+      <div className="formgrid">
+        <Field label={pharmacy ? 'Brand name' : 'Name'} error={errors.name} className="span2">{(p) => <input {...p} className="in" value={v.name} onChange={set('name')} placeholder={pharmacy ? 'e.g. Panadol' : 'e.g. Surgical gloves (M)'} />}</Field>
+        {pharmacy && <Field label="Generic name" hint="Used to suggest alternatives">{(p) => <input {...p} className="in" value={v.generic} onChange={set('generic')} placeholder="Paracetamol" />}</Field>}
+        <Field label="Company / manufacturer">{(p) => <input {...p} className="in" value={v.manufacturer} onChange={set('manufacturer')} />}</Field>
+        <Field label="Form">
+          {(p) => (
+            <select {...p} className="in" value={v.form} onChange={set('form')}>
+              {FORMS.map((f) => (
+                <option key={f}>{f}</option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <Field label="Strength">{(p) => <input {...p} className="in" value={v.strength} onChange={set('strength')} placeholder="500 mg" />}</Field>
+        <Field label="Counted in" hint="e.g. tablet, bottle, vial">{(p) => <input {...p} className="in" value={v.unit} onChange={set('unit')} />}</Field>
+        <Field label="Pack size" error={errors.packSize} hint="Units in one pack / strip">{(p) => <input {...p} className="in" type="number" min="1" value={v.packSize} onChange={set('packSize')} />}</Field>
+        <Field label="Class (optional)">{(p) => <input {...p} className="in" value={v.category} onChange={set('category')} placeholder="e.g. Antibiotic" />}</Field>
+        <Field label="Barcode" error={errors.barcode}>{(p) => <input {...p} className="in" value={v.barcode} onChange={set('barcode')} placeholder="Scan or type" />}</Field>
+        <Field label="Rack / shelf">{(p) => <input {...p} className="in" value={v.rack} onChange={set('rack')} placeholder="e.g. A-3" />}</Field>
+        <Field label="Purchase price per unit" error={errors.purchasePrice}>{(p) => <input {...p} className="in" type="number" min="0" step="any" value={v.purchasePrice} onChange={set('purchasePrice')} />}</Field>
+        <Field label="Sale price per unit" error={errors.salePrice} hint={sale > 0 ? `Profit margin ${margin}%` : undefined}>{(p) => <input {...p} className="in" type="number" min="0" step="any" value={v.salePrice} onChange={set('salePrice')} />}</Field>
+        {pharmacy && <Field label="Discount limit (%)" error={errors.discountLimit} hint="Most a pharmacist may give">{(p) => <input {...p} className="in" type="number" min="0" max="100" value={v.discountLimit} onChange={set('discountLimit')} />}</Field>}
+        <Field label="Minimum level" hint="Low-stock alert at or below this">{(p) => <input {...p} className="in" type="number" min="0" value={v.reorderLevel} onChange={set('reorderLevel')} />}</Field>
+      </div>
+      {cost > 0 && sale > 0 && sale < cost && <div className="banner">The sale price is below the purchase price.</div>}
+      {errors.form && <div className="banner err">{errors.form}</div>}
+      <div className="row" style={{ justifyContent: 'flex-end' }}>
+        <button type="button" className="btn" onClick={onClose}>
+          Cancel
+        </button>
+        <button className="btn pri">{item ? 'Save' : 'Add item'}</button>
+      </div>
+    </form>
   );
 }
 
@@ -328,8 +420,19 @@ function Receive({ base, onDone }) {
   const [sup, setSup] = useState('');
   const [newSup, setNewSup] = useState('');
   const [inv, setInv] = useState('');
+  const orders = useAsync(() => (base === '/pharmacy' ? api.get(`${base}/orders?status=open`) : Promise.resolve([])), [base, ui.version]);
+  const [poId, setPoId] = useState('');
+  const [paid, setPaid] = useState('');
+  const [payMethod, setPayMethod] = useState('Cash');
   const line = () => ({ itemId: '', batchNo: '', expiry: '', qty: '', costPrice: '', salePrice: '' });
   const [lines, setLines] = useState([line()]);
+  const pickOrder = (id) => {
+    setPoId(id);
+    const o = (orders.data ?? []).find((x) => x.id === id);
+    if (!o) return;
+    setSup(o.supplierId);
+    setLines(o.lines.filter((l) => l.received < l.qty).map((l) => ({ itemId: l.itemId, orderLineId: l.id, batchNo: '', expiry: '', qty: String(l.qty - l.received), costPrice: String(l.costPrice), salePrice: '' })));
+  };
   const [err, setErr] = useState('');
   const setL = (i, k, v) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
   const total = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.costPrice) || 0), 0);
@@ -337,9 +440,9 @@ function Receive({ base, onDone }) {
     try {
       let supplierId = sup || undefined;
       if (!sup && newSup.trim()) supplierId = (await api.post(`${base}/suppliers`, { name: newSup.trim() })).id;
-      const g = await api.post(`${base}/receipts`, { supplierId, supplierInvoice: inv || undefined, lines: lines.filter((l) => l.itemId).map((l) => ({ itemId: l.itemId, batchNo: l.batchNo, expiry: l.expiry, qty: Number(l.qty), costPrice: Number(l.costPrice || 0), ...(l.salePrice !== '' ? { salePrice: Number(l.salePrice) } : {}) })) });
+      const g = await api.post(`${base}/receipts`, { supplierId, purchaseOrderId: poId || undefined, supplierInvoice: inv || undefined, paid: Number(paid || 0), payMethod, lines: lines.filter((l) => l.itemId).map((l) => ({ itemId: l.itemId, ...(l.orderLineId ? { orderLineId: l.orderLineId } : {}), batchNo: l.batchNo, expiry: l.expiry, qty: Number(l.qty), costPrice: Number(l.costPrice || 0), ...(l.salePrice !== '' ? { salePrice: Number(l.salePrice) } : {}) })) });
       ui.bump();
-      ui.toast(`Stock received · ${g.ref}`);
+      ui.toast(`Stock received · ${g.ref}${g.purchaseOrder ? ` · ${g.purchaseOrder.ref} ${g.purchaseOrder.status.replace('_', ' ')}` : ''}`);
       onDone();
     } catch (e) {
       const f = Object.entries(e.fields ?? {})[0];
@@ -349,9 +452,23 @@ function Receive({ base, onDone }) {
   return (
     <section className="card pad stack">
       <div className="formgrid">
+        {(orders.data ?? []).length > 0 && (
+          <Field label="Against purchase order (optional)" className="span2">
+            {(p) => (
+              <select {...p} className="in" value={poId} onChange={(e) => pickOrder(e.target.value)}>
+                <option value="">No purchase order</option>
+                {orders.data.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.ref} · {o.supplier} · {pkr(o.total)}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+        )}
         <Field label="Supplier">
           {(p) => (
-            <select {...p} className="in" value={sup} onChange={(e) => setSup(e.target.value)}>
+            <select {...p} className="in" value={sup} onChange={(e) => setSup(e.target.value)} disabled={Boolean(poId)}>
               <option value="">New supplier / none</option>
               {(sups.data ?? []).map((s) => (
                 <option key={s.id} value={s.id}>
@@ -363,6 +480,18 @@ function Receive({ base, onDone }) {
         </Field>
         {!sup && <Field label="New supplier name (optional)">{(p) => <input {...p} className="in" value={newSup} onChange={(e) => setNewSup(e.target.value)} />}</Field>}
         <Field label="Supplier’s invoice no. (optional)">{(p) => <input {...p} className="in" value={inv} onChange={(e) => setInv(e.target.value)} />}</Field>
+        <Field label="Paid now (optional)" hint="The rest goes on the supplier’s account">{(p) => <input {...p} className="in" type="number" min="0" value={paid} onChange={(e) => setPaid(e.target.value)} />}</Field>
+        {Number(paid) > 0 && (
+          <Field label="Paid by">
+            {(p) => (
+              <select {...p} className="in" value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
+                {['Cash', 'Cheque', 'Bank transfer', 'JazzCash', 'Easypaisa'].map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+            )}
+          </Field>
+        )}
       </div>
       <div className="scroll">
         <table className="resgrid">
@@ -418,95 +547,6 @@ function Receive({ base, onDone }) {
   );
 }
 
-/** Basket used by counter sales and dispensing. */
-function useCatalog() {
-  const ui = useUi();
-  return useAsync(() => api.get('/pharmacy/items?show=in_stock'), [ui.version]);
-}
-
-function CounterSale() {
-  const ui = useUi();
-  const { navigate } = useRouter();
-  const { user } = useAuth();
-  const cat = useCatalog();
-  const [patient, setPatient] = useState(null);
-  const [customer, setCustomer] = useState('');
-  const [find, setFind] = useState('');
-  const [cart, setCart] = useState([]);
-  const [discount, setDiscount] = useState('');
-  const [method, setMethod] = useState('Cash');
-  const [err, setErr] = useState('');
-  const hits = useMemo(() => (find.length < 2 ? [] : (cat.data?.items ?? []).filter((i) => `${i.name} ${i.generic}`.toLowerCase().includes(find.toLowerCase())).slice(0, 8)), [find, cat.data]);
-  const add = (i) => (setCart((c) => (c.some((x) => x.id === i.id) ? c : [...c, { ...i, qty: 1 }])), setFind(''));
-  const total = cart.reduce((s, l) => s + l.qty * l.salePrice, 0) - (Number(discount) || 0);
-  const sell = async () => {
-    try {
-      const s = await api.post('/pharmacy/sales', { patientId: patient?.id, customerName: patient ? undefined : customer || undefined, items: cart.map((l) => ({ itemId: l.id, qty: Number(l.qty) })), discount: Number(discount) || 0, method });
-      ui.bump();
-      ui.toast(`Sale ${s.ref} · ${pkr(s.total)}`);
-      setCart([]);
-      setDiscount('');
-      setErr('');
-      if (s.invoiceId && user?.permissions?.includes('billing.view')) navigate(`/billing/${s.invoiceId}`);
-    } catch (e) {
-      setErr(e.message);
-    }
-  };
-  return (
-    <div className="grid2">
-      <section className="card pad stack">
-        <div className="picker">
-          <Field label="Add medicine" hint="Only items in stock are listed">{(p) => <input {...p} className="in" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Type a name" autoComplete="off" />}</Field>
-          {hits.length > 0 && (
-            <div className="gres card" role="listbox">
-              {hits.map((i) => (
-                <button key={i.id} type="button" role="option" aria-selected="false" onClick={() => add(i)}>
-                  <span className="grow">
-                    <b style={{ color: 'var(--ink)' }}>{i.name} {i.strength}</b> <span className="meta">{i.form}</span>
-                    <span className="meta" style={{ display: 'block' }}>{i.onHand} {i.unit} in stock · {pkr(i.salePrice)}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-        <table>
-          <thead>
-            <tr><th>Medicine</th><th className="num">Qty</th><th className="num">Price</th><th className="num">Amount</th><th /></tr>
-          </thead>
-          <tbody>
-            {cart.map((l, i) => (
-              <tr key={l.id}>
-                <td>{l.name} {l.strength}<div className="meta">{l.onHand} in stock</div></td>
-                <td className="num"><input className="in" aria-label={`Quantity of ${l.name}`} type="number" min="1" max={l.onHand} value={l.qty} onChange={(e) => setCart(cart.map((x, j) => (j === i ? { ...x, qty: e.target.value } : x)))} style={{ width: 80 }} /></td>
-                <td className="num">{pkr(l.salePrice)}</td>
-                <td className="num">{pkr(l.qty * l.salePrice)}</td>
-                <td><button className="btn sm ghost danger" aria-label={`Remove ${l.name}`} onClick={() => setCart(cart.filter((_, j) => j !== i))}>✕</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {!cart.length && <Empty title="Basket is empty">Search above to add medicines.</Empty>}
-      </section>
-      <section className="card pad stack">
-        <PatientPicker value={patient} onChange={setPatient} label="Patient (optional)" />
-        {!patient && <Field label="Or customer name (optional)">{(p) => <input {...p} className="in" value={customer} onChange={(e) => setCustomer(e.target.value)} />}</Field>}
-        {user?.permissions?.includes('pharmacy.edit') && <Field label="Discount (amount)">{(p) => <input {...p} className="in" type="number" min="0" value={discount} onChange={(e) => setDiscount(e.target.value)} />}</Field>}
-        <Field label="Paid by">
-          {(p) => (
-            <select {...p} className="in" value={method} onChange={(e) => setMethod(e.target.value)}>
-              {METHODS.filter((m) => m !== 'Panel / insurance').map((m) => <option key={m}>{m}</option>)}
-            </select>
-          )}
-        </Field>
-        <div className="sumrow total"><span>Total</span><span>{pkr(Math.max(0, total))}</span></div>
-        {!patient && <p className="meta" style={{ margin: 0 }}>Sales without a patient are recorded in the pharmacy ledger but not on a patient bill.</p>}
-        {err && <div className="banner err" role="alert">{err}</div>}
-        <button className="btn pri" disabled={!cart.length} onClick={sell}>Complete sale</button>
-      </section>
-    </div>
-  );
-}
 
 function RxQueue() {
   const ui = useUi();
@@ -572,7 +612,7 @@ function RxCard({ rx }) {
       </div>
       {!rx.dispensed && (
         <div className="pad row">
-          <Field label="Paid by">{(p) => <select {...p} className="in" value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS.filter((m) => m !== 'Panel / insurance').map((m) => <option key={m}>{m}</option>)}</select>}</Field>
+          <Field label="Paid by">{(p) => <select {...p} className="in" value={method} onChange={(e) => setMethod(e.target.value)}>{POS_METHODS.map((m) => <option key={m}>{m}</option>)}</select>}</Field>
           <span className="grow" />
           {err && <span className="err">{err}</span>}
           <b style={{ color: 'var(--ink)' }}>{pkr(total)}</b>
@@ -585,16 +625,21 @@ function RxCard({ rx }) {
 
 function Sales({ can }) {
   const ui = useUi();
-  const { data, error, reload } = useAsync(() => api.get('/pharmacy/sales?days=7'), [ui.version]);
+  const [days, setDays] = useState(7);
+  const [search, setSearch] = useState('');
+  const q = useDebounced(search);
+  const { data, error, reload } = useAsync(() => api.get(`/pharmacy/sales${qs({ days, q })}`), [ui.version, days, q]);
+  const [receipt, setReceipt] = useState(null);
+  const [method, setMethod] = useState('Cash');
   const [ret, setRet] = useState(null);
   const [qty, setQty] = useState({});
   const [reason, setReason] = useState('');
   const [err, setErr] = useState('');
   const doReturn = async () => {
     try {
-      await api.post(`/pharmacy/sales/${ret.id}/return`, { lines: Object.entries(qty).filter(([, q]) => Number(q) > 0).map(([lineId, q]) => ({ lineId, qty: Number(q) })), reason });
+      const r = await api.post(`/pharmacy/sales/${ret.id}/return`, { lines: Object.entries(qty).filter(([, n]) => Number(n) > 0).map(([lineId, n]) => ({ lineId, qty: Number(n) })), reason, method });
       ui.bump();
-      ui.toast('Return recorded and stock put back');
+      ui.toast(`Return recorded, stock put back · refund ${pkr(r.refund)}`);
       setRet(null);
     } catch (e) {
       setErr(e.fields?.reason || e.message);
@@ -603,7 +648,17 @@ function Sales({ can }) {
   return (
     <section className="card">
       <ErrorBanner error={error} onRetry={reload} />
-      <div className="h"><h2>Last 7 days</h2><b style={{ color: 'var(--ink)' }}>{pkr(data?.total ?? 0)}</b></div>
+      <div className="h" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <span className="row" style={{ gap: 8 }}>
+          <select className="in" aria-label="Period" value={days} onChange={(e) => setDays(Number(e.target.value))} style={{ height: 36 }}>
+            <option value={1}>Today</option>
+            <option value={7}>Last 7 days</option>
+            <option value={30}>Last 30 days</option>
+          </select>
+          <SearchBox value={search} onChange={setSearch} placeholder="Receipt no., name or phone" />
+        </span>
+        <b style={{ color: 'var(--ink)' }}>{pkr(data?.total ?? 0)}</b>
+      </div>
       <div className="scroll">
         <table className="stackt">
           <thead><tr><th>Ref</th><th>When</th><th>Customer</th><th>Items</th><th className="num">Total</th><th /></tr></thead>
@@ -614,13 +669,18 @@ function Sales({ can }) {
                 <td data-l="When" className="nw">{fmtDateTime(s.at)}<div className="meta">{s.by}</div></td>
                 <td data-l="Customer">{s.customer}</td>
                 <td data-l="Items">{s.items.map((i) => `${i.name} × ${i.qty}${i.returned ? ` (${i.returned} returned)` : ''}`).join(', ')}</td>
-                <td data-l="Total" className="num">{pkr(s.total)}</td>
-                <td>{can('edit') && s.status !== 'returned' && <button className="btn sm ghost" onClick={() => (setRet(s), setQty({}), setReason(''), setErr(''))}>Return</button>}</td>
+                <td data-l="Total" className="num">{pkr(s.total)}{s.method && <div className="meta">{s.method}</div>}{s.refunded > 0 && <div className="meta">Refunded {pkr(s.refunded)}</div>}</td>
+                <td className="nw">
+                  <span className="row" style={{ gap: 6 }}>
+                    <button className="btn sm" onClick={() => setReceipt(s)}>Receipt</button>
+                    {can('return') && s.status !== 'returned' && <button className="btn sm ghost" onClick={() => (setRet(s), setQty({}), setReason(''), setErr(''))}>Return</button>}
+                  </span>
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
-        {data && !data.items.length && <Empty title="No sales this week" />}
+        {data && !data.items.length && <Empty title="No sales in this period" />}
       </div>
       <Dialog open={Boolean(ret)} onClose={() => setRet(null)} label="Return medicines">
         {ret && (
@@ -633,11 +693,22 @@ function Sales({ can }) {
               </div>
             ))}
             <Field label="Reason">{(p) => <input {...p} className="in" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Doctor changed the medicine" />}</Field>
+            <Field label="Refund by">{(p) => <select {...p} className="in" value={method} onChange={(e) => setMethod(e.target.value)}>{['Cash', 'Card', 'JazzCash', 'Easypaisa', 'Bank transfer'].map((m) => <option key={m}>{m}</option>)}</select>}</Field>
             {err && <div className="banner err">{err}</div>}
             <div className="row" style={{ justifyContent: 'flex-end' }}>
               <button className="btn" onClick={() => setRet(null)}>Cancel</button>
               <button className="btn pri" onClick={doReturn}>Record return &amp; refund</button>
             </div>
+          </div>
+        )}
+      </Dialog>
+      <Dialog open={Boolean(receipt)} onClose={() => setReceipt(null)} label="Receipt">
+        {receipt && (
+          <div className="pad stack">
+            <h2 style={{ fontSize: 20, margin: 0 }}>Receipt {receipt.ref}</h2>
+            <p style={{ margin: 0 }}>{receipt.customer} · {pkr(receipt.total)} · {fmtDateTime(receipt.at)}</p>
+            <ReceiptActions sale={receipt} />
+            <button className="btn" style={{ alignSelf: 'flex-end' }} onClick={() => setReceipt(null)}>Close</button>
           </div>
         )}
       </Dialog>
