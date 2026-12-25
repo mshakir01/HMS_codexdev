@@ -47,6 +47,9 @@ async function request(method, path, body) {
   // Signed out, suspended or blocked: let the app send the person to the right page.
   if (!quiet && (res.status === 401 || data?.code === 'suspended')) window.dispatchEvent(new CustomEvent('hms:signed-out', { detail: data?.error }));
   if (!quiet && res.status === 403 && ['other_clinic', 'wrong_portal'].includes(data?.code)) window.dispatchEvent(new CustomEvent('hms:forbidden', { detail: data }));
+  // Free trial: ended (read-only), blocked, or a trial limit. The dashboard shows the message at the top.
+  if (res.status === 403 && ['trial_readonly', 'trial_limit'].includes(data?.code)) window.dispatchEvent(new CustomEvent('hms:trial', { detail: data }));
+  if (!quiet && res.status === 403 && data?.code === 'trial_blocked') window.dispatchEvent(new CustomEvent('hms:signed-out', { detail: data?.error }));
   if (!res.ok) throw new ApiError(res.status, data?.error || `Request failed (${res.status})`, data?.fields, data?.code);
   return data;
 }
@@ -88,7 +91,10 @@ export const api = {
   /** Downloads a CSV endpoint as a file. */
   async download(path, filename) {
     const res = await send(`${BASE}/api${path}`, { credentials: 'include', headers: baseHeaders() });
-    if (!res.ok) throw new ApiError(res.status, 'Export failed');
+    if (!res.ok) {
+      const data = res.headers.get('content-type')?.includes('application/json') ? await res.json().catch(() => null) : null;
+      throw new ApiError(res.status, data?.error || 'Export failed', data?.fields, data?.code);
+    }
     const url = URL.createObjectURL(await res.blob());
     const a = Object.assign(document.createElement('a'), { href: url, download: filename });
     a.click();

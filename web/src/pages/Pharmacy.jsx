@@ -1068,7 +1068,7 @@ const REPORTS = [
 const fmtCell = (c, v) => (c.type === 'money' ? pkr(v) : c.type === 'number' ? (typeof v === 'number' ? v.toLocaleString() : v) : v ?? '');
 
 export function PharmacyReports() {
-  const { brand } = useAuth();
+  const { brand, user } = useAuth();
   const today = ymd();
   const [kind, setKind] = useState('sales');
   const [range, setRange] = useState({ from: addDays(today, -29), to: today, days: 90 });
@@ -1077,6 +1077,10 @@ export function PharmacyReports() {
   const [printing, print] = usePrint();
   const preset = (days) => setRange({ ...range, from: addDays(today, -(days - 1)), to: today });
   const toExcel = async () => {
+    if (user?.trial && user.trial.status !== 'converted') {
+      window.dispatchEvent(new CustomEvent('hms:notice', { detail: 'Data export isn’t available during the free trial. Upgrade to export your data.' }));
+      return;
+    }
     const { default: writeXlsxFile } = await import('write-excel-file');
     const head = data.columns.map((c) => ({ value: c.label, fontWeight: 'bold' }));
     const rows = data.rows.map((r) => data.columns.map((c) => {

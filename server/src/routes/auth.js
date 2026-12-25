@@ -8,6 +8,9 @@ import { ah, HttpError } from '../lib/http.js';
 import { issueSession, clearSession, requireClinicAuth, validate } from '../middleware/index.js';
 import { logActivity } from '../services/activity.js';
 import { newPassword } from '../lib/password.js';
+import jwt from 'jsonwebtoken';
+import { config } from '../config.js';
+import { effectiveStatus, getTrialSettings, trialView } from '../services/trial.js';
 
 const r = Router();
 // Real hash used when the email is unknown, so response time doesn't reveal which emails exist.
@@ -45,8 +48,10 @@ r.post(
     if (!clinic || clinic.status === 'deleted') await fail(403, 'This account is disabled. Ask your clinic admin to turn it back on.', 'disabled', user.clinic, 'Sign-in blocked: clinic closed');
     if (req.site && String(req.site.clinic._id) !== String(clinic._id)) await fail(403, `This account belongs to another clinic. Sign in on ${clinic.name}’s own address.`, 'other_clinic', req.site.clinic._id, 'Sign-in blocked: another clinic’s account');
     if (clinic.status !== 'active') await fail(403, 'This clinic is suspended. Please contact support.', 'suspended', clinic._id, 'Sign-in blocked: clinic suspended');
+    if (clinic.trial && effectiveStatus(clinic.trial) === 'blocked') await fail(403, 'This trial account has been blocked. Please contact support.', 'trial_blocked', clinic._id, 'Sign-in blocked: trial blocked');
     user.lastSignInAt = new Date();
     await user.save();
+    if (clinic.trial) await Clinic.updateOne({ _id: clinic._id }, { $inc: { 'trial.usage.logins': 1 }, $set: { 'trial.usage.lastLoginAt': new Date() } });
     issueSession(res, user, 'clinic', { remember });
     await logActivity({ ip: req.ip, user: { id: user._id, name: user.name } }, { action: 'auth.signin', label: 'Signed in', detail: `${remember ? 'Remembered · ' : ''}${req.get('user-agent')?.slice(0, 80) ?? ''}`, clinic: clinic._id });
     res.json({ ok: true });
@@ -59,7 +64,45 @@ r.post('/logout', (_req, res) => {
 });
 
 /** Signed-in user, plus the clinic's branding and modules so the dashboard can theme itself. */
-r.get('/me', requireClinicAuth, (req, res) => res.json({ user: req.user, brand: req.clinic ? brandFor(req.clinic, req.settings) : null }));
+r.get(
+  '/me',
+  requireClinicAuth,
+  ah(async (req, res) => {
+    const trial = req.clinic?.trial ? { ...trialView(req.clinic, await getTrialSettings()), timezone: req.settings.regional?.timezone || 'Asia/Karachi' } : null;
+    res.json({ user: { ...req.user, trial }, brand: req.clinic ? brandFor(req.clinic, req.settings) : null });
+  }),
+);
+
+/**
+ * Signs in with a one-time link made right after a trial sign-up (the clinic's own address can
+ * be on another host than the sign-up form). Each link works once, for two minutes.
+ */
+const usedHandoffs = new Map();
+r.post(
+  '/handoff',
+  loginLimiter,
+  validate({ body: z.object({ token: z.string().min(20).max(2000) }) }),
+  ah(async (req, res) => {
+    let p;
+    try {
+      p = jwt.verify(req.body.token, config.JWT_SECRET);
+    } catch {
+      throw new HttpError(401, 'This sign-in link has expired. Sign in with your email and password.', { code: 'handoff' });
+    }
+    if (p.purpose !== 'handoff' || !p.jti || usedHandoffs.has(p.jti)) throw new HttpError(401, 'This sign-in link has already been used. Sign in with your email and password.', { code: 'handoff' });
+    const now = Date.now();
+    for (const [k, at] of usedHandoffs) if (now - at > 10 * 60 * 1000) usedHandoffs.delete(k);
+    usedHandoffs.set(p.jti, now);
+    const user = await User.findById(p.sub);
+    if (!user || !user.active || user.deletedAt || !user.clinic) throw new HttpError(401, 'Sign in with your email and password.', { code: 'handoff' });
+    if (req.site && String(req.site.clinic._id) !== String(user.clinic)) throw new HttpError(403, 'This link belongs to another clinic.', { code: 'other_clinic' });
+    user.lastSignInAt = new Date();
+    await user.save();
+    await Clinic.updateOne({ _id: user.clinic, trial: { $exists: true } }, { $inc: { 'trial.usage.logins': 1 }, $set: { 'trial.usage.lastLoginAt': new Date() } });
+    issueSession(res, user, 'clinic');
+    res.json({ ok: true });
+  }),
+);
 
 const pwBody = z
   .object({ current: z.string().min(1, 'Enter your current password').max(200), next: newPassword, repeat: z.string() })

@@ -28,7 +28,9 @@ import { Theatre, Emergency } from './pages/Theatre.jsx';
 import { Accounts } from './pages/Accounts.jsx';
 import { SuperAdminLogin, SaDashboard, Clinics, CreateClinic, ClinicDetail, SaActivity, SaAccount } from './platform/Platform.jsx';
 import { SiteApp } from './site/Site.jsx';
-import { navFor } from './components/Layout.jsx';
+import { SaTrials } from './platform/Trials.jsx';
+import { navFor, Layout } from './components/Layout.jsx';
+import { UpgradePage } from './features/Trial.jsx';
 
 /*
  * Three separate apps in one bundle:
@@ -62,7 +64,16 @@ const CLINIC_PAGES = {
   '/ot': Theatre,
   '/emergency': Emergency,
   '/accounts': Accounts,
+  '/upgrade': Upgrade,
 };
+
+function Upgrade() {
+  return (
+    <Layout title="Upgrade" sub="Plans and payment">
+      <UpgradePage />
+    </Layout>
+  );
+}
 
 /** Sends a clinic user who hit a forbidden URL or another clinic's record back to their own dashboard. */
 function useForbiddenRedirect(home) {
@@ -126,7 +137,18 @@ function ClinicPages() {
   const { user } = useAuth();
   const { path, navigate } = useRouter();
   // With a temporary password, only "My account" opens until it's changed (the server enforces this too).
-  const allowed = user.mustChangePassword ? new Set(['/account']) : new Set(navFor(user).map(([p]) => p));
+  const allowed = user.mustChangePassword ? new Set(['/account']) : new Set([...navFor(user).map(([p]) => p), ...(user.trial ? ['/upgrade'] : [])]);
+  // A trial that has ended: the owner sees the upgrade page first (once per session), then can browse read-only.
+  useEffect(() => {
+    if (user.trial?.status !== 'expired' || user.role !== 'clinic_admin' || user.mustChangePassword) return;
+    try {
+      if (sessionStorage.getItem('hms-upgrade-shown')) return;
+      sessionStorage.setItem('hms-upgrade-shown', '1');
+    } catch {
+      /* ignore */
+    }
+    if (path !== '/upgrade') navigate('/upgrade', { replace: true });
+  }, [user.trial?.status]); // eslint-disable-line react-hooks/exhaustive-deps
   const record = user.mustChangePassword ? null : RECORD_PAGES.map(([re, P, perm]) => [path.match(re), P, perm]).find(([m]) => m);
   const recordOk = record && user.permissions.includes(record[2]);
   const Page = allowed.has(path) ? CLINIC_PAGES[path] : recordOk ? record[1] : null;
@@ -179,6 +201,7 @@ function SuperAdminApp() {
   if (fullPath === '/super-admin/clinics/new') return <CreateClinic />;
   if (fullPath === '/super-admin/clinics') return <Clinics />;
   if (fullPath === '/super-admin/activity') return <SaActivity />;
+  if (fullPath === '/super-admin/trials') return <SaTrials />;
   if (fullPath === '/super-admin/account') return <SaAccount />;
   return <SaDashboard />;
 }

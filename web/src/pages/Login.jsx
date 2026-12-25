@@ -11,7 +11,7 @@ import { initials } from '../lib/format.js';
  * clinic's name, logo and colours; on the platform address it shows the platform.
  */
 export function Login() {
-  const { login, notice } = useAuth();
+  const { login, notice, refresh } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(() => {
@@ -26,6 +26,24 @@ export function Login() {
   useEffect(() => setError(notice || ''), [notice]);
   const [busy, setBusy] = useState(false);
   const [site, setSite] = useState(undefined);
+  const [trial, setTrial] = useState(null); // trial sign-up config, shown on the platform's sign-in only
+
+  // Arriving from the trial sign-up: a one-time link signs the new owner in.
+  useEffect(() => {
+    const token = new URLSearchParams(location.search).get('handoff');
+    if (!token) return;
+    const u = new URL(location.href);
+    u.searchParams.delete('handoff');
+    history.replaceState(null, '', u);
+    setBusy(true);
+    api.post('/auth/handoff', { token }).then(
+      () => refresh(),
+      (e) => {
+        setError(e.message);
+        setBusy(false);
+      },
+    );
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     api.get('/public/site').then(
@@ -36,6 +54,7 @@ export function Login() {
       () => {
         setSite(null);
         applyBrand(DEFAULT_BRAND, { title: 'Sign in · HMS' });
+        api.get('/signup/config').then((c) => c.enabled && setTrial(c), () => {});
       },
     );
   }, []);
@@ -120,6 +139,14 @@ export function Login() {
           )}
         </button>
         {remember && <p className="note">Only tick “Remember me” on your own device.</p>}
+        {trial && (
+          <div className="trialcta">
+            <span>New clinic or hospital?</span>
+            <a href="/start-trial" className="btn sm">
+              Start Free {trial.days}-Day Trial
+            </a>
+          </div>
+        )}
         {site && clinicOverride() && (
           <p className="note">
             Not {name}?{' '}

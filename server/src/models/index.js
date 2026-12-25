@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { checkTrialLimit } from './trial-limits.js';
 
 const { Schema, model } = mongoose;
 const opts = { timestamps: true, versionKey: false };
@@ -39,6 +40,9 @@ const userSchema = new Schema(
 );
 // One Primary Clinic Admin per clinic, enforced by the database as well as the API.
 userSchema.index({ clinic: 1 }, { unique: true, partialFilterExpression: { isPrimaryAdmin: true }, name: 'one_primary_admin_per_clinic' });
+userSchema.pre('save', async function () {
+  if (this.isNew) await checkTrialLimit('staff', this);
+});
 export const User = model('User', userSchema);
 
 /* ---------- Doctor ---------- */
@@ -124,6 +128,9 @@ patientSchema.index({ clinic: 1, mrNumber: 1 }, { unique: true, partialFilterExp
 patientSchema.index({ clinic: 1, cnic: 1 });
 patientSchema.index({ clinic: 1, name: 1 });
 patientSchema.index({ clinic: 1, phone: 1 });
+patientSchema.pre('save', async function () {
+  if (this.isNew) await checkTrialLimit('patients', this);
+});
 export const Patient = model('Patient', patientSchema);
 
 /* ---------- Appointment ---------- */
@@ -220,3 +227,4 @@ export const Counter = model('Counter', counterSchema);
 export { Clinic, ClinicSettings, Asset, CLINIC_STATUSES, MODULES } from './clinic.js';
 export { Encounter, RxTemplate, PatientDoc } from './emr.js';
 export * from './modules.js';
+export { TrialSignup, TrialClaim, PlatformSetting, PaymentRequest } from './trial.js';

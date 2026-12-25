@@ -126,6 +126,7 @@ dl.kv{display:grid;grid-template-columns:130px 1fr;gap:8px 12px;margin:0;font-si
 @media(max-width:800px){.login{grid-template-columns:1fr}.login .art{display:none}}
 .banner{padding:12px 16px;border-radius:var(--r);background:var(--warnBg);color:var(--warn);font-size:14px}
 .banner.err{background:var(--badBg);color:var(--bad)}
+.banner.ok{background:var(--okBg);color:var(--ok)}
 .skeleton{background:linear-gradient(90deg,var(--alt),var(--line),var(--alt));background-size:200% 100%;animation:sk 1.2s infinite;border-radius:var(--rm);min-height:120px}
 @keyframes sk{to{background-position:-200% 0}}
 .linkish{border:0;background:none;padding:0;text-align:left;cursor:pointer;color:inherit;font:inherit}
@@ -337,3 +338,36 @@ input.urdu,textarea.urdu{text-align:right}
   .thermal .totals{border-top:1px dashed #000;margin-top:4px}.thermal .totals tr:last-child td{font-weight:700;font-size:10pt}
   .thermal footer{margin-top:6px;border-top:1px dashed #000;padding-top:4px;font-size:7.5pt;text-align:center}
 }
+
+/* trial: sign-in link, banner, guide, upgrade */
+.trialcta{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border:1px dashed var(--line);border-radius:var(--r);font-size:14px}
+.eyebrow{font:500 12px 'JetBrains Mono',monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--navy)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.trialbar{margin:16px max(3vw,16px) 0;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.banner.info{background:var(--infoBg);color:var(--info)}
+.guide{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}
+.guide li{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r);color:var(--ink)}
+.guide .gnum{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--alt);font-weight:700;font-size:13px;flex:none}
+.guide li.done{color:var(--muted)}.guide li.done .gnum{background:var(--okBg);color:var(--ok)}
+.upg-head{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap;align-items:center}
+.upg-usage{display:flex;gap:24px;margin:0}.upg-usage dt{font-size:12px;color:var(--muted)}.upg-usage dd{margin:2px 0 0;font:700 22px 'Plus Jakarta Sans',sans-serif;color:var(--ink)}
+.upg-plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.upg-plan{display:flex;gap:12px;align-items:flex-start;cursor:pointer}
+.upg-plan.on{border-color:var(--navy);box-shadow:0 0 0 1px var(--navy)}
+.upg-plan input{margin-top:4px;width:18px;height:18px}
+.upg-plan b{display:block;font:700 18px 'Plus Jakarta Sans',sans-serif;color:var(--ink)}
+.upg-price{display:block;color:var(--muted);margin:2px 0 10px}
+.upg-plan ul{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:6px;font-size:14px}
+.upg-plan li svg{color:var(--ok);vertical-align:-2px}
+.upg-pay{display:grid;grid-template-columns:1fr 1.2fr;gap:16px;align-items:start}
+.upg-pay h3{font-size:17px}
+@media(max-width:800px){.upg-pay{grid-template-columns:1fr}}
+/* Printouts during a free trial carry a "TRIAL" mark on every page. */
+@media print{
+  body.trial-print::after{content:'TRIAL';visibility:visible;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-30deg);font:800 150px/1 'Plus Jakarta Sans',Arial,sans-serif;letter-spacing:.1em;color:rgb(190 18 60/.16);z-index:9999;pointer-events:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+.grid-auto{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.plans-ed{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+.svc{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.svc li{display:flex;gap:10px;align-items:center}.svc li::before{content:'';width:10px;height:10px;border-radius:50%;flex:none}
+.svc li.ok::before{background:var(--ok)}.svc li.off::before{background:var(--warn)}

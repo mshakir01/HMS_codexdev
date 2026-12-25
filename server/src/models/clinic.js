@@ -20,6 +20,30 @@ const clinicSchema = new Schema(
     deletedAt: Date, // closed by the platform owner; records are kept
     previousSlug: String,
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    plan: { type: String, trim: true, maxlength: 60 }, // paid plan name, set when a trial converts
+    // Free trial (self sign-up). Absent for clinics the Super Admin created. Times are UTC.
+    trial: {
+      type: new Schema(
+        {
+          status: { type: String, enum: ['active', 'expired', 'converted', 'blocked'], default: 'active', index: true },
+          start: Date,
+          end: Date,
+          limits: { staff: Number, patients: Number },
+          contact: { ownerName: String, email: String, phone: String, city: String, type: String },
+          usage: { logins: { type: Number, default: 0 }, lastLoginAt: Date },
+          reminders: { welcome: Date, h24: Date, h2: Date, expired: Date, purgeWarn: Date },
+          purgeAt: Date, // trial data is deleted after this unless the clinic upgrades
+          convertedAt: Date,
+          blockedReason: String,
+          blockedFrom: { type: String, enum: ['active', 'expired'] },
+          sample: { type: Schema.Types.Mixed }, // ids of the sample records, so they can be cleared
+          guideDismissed: { type: Boolean, default: false },
+          extendedDays: { type: Number, default: 0 },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
   },
   opts,
 );

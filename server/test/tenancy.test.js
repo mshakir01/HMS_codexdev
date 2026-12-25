@@ -60,7 +60,7 @@ test('a clinic id is required', () => {
 test('clinic route files only reach the database through req.db', () => {
   const dir = path.join(import.meta.dirname, '../src/routes');
   const tenantModels = ['Doctor', 'Treatment', 'Patient', 'Appointment', 'Message', 'Activity', 'Asset'];
-  const allowed = { 'platform.js': 'all', 'auth.js': ['User'], 'staff.js': ['User'] };
+  const allowed = { 'platform.js': 'all', 'platform-trials.js': 'all', 'auth.js': ['User'], 'staff.js': ['User'], 'signup.js': ['User'] };
   for (const file of fs.readdirSync(dir)) {
     if (allowed[file] === 'all') continue;
     const src = fs.readFileSync(path.join(dir, file), 'utf8');

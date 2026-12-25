@@ -10,6 +10,7 @@ import { publicSite } from '../services/site.js';
 import { clinicFreeSlots } from '../services/slots.js';
 import { createWithRef, logActivity, nextMr } from '../services/activity.js';
 import { toDoctor, toTreatment } from '../lib/serialize.js';
+import { effectiveStatus } from '../services/trial.js';
 
 /**
  * Endpoints for the public clinic website (e.g. a CodexDev ServiceKit site):
@@ -34,8 +35,12 @@ r.use(
     next();
   }),
 );
-const bookingOpen = (req, _res, next) =>
-  req.settings.modules.appointments && req.settings.operations.bookingEnabled ? next() : next(new HttpError(403, 'Online booking is closed. Please call the clinic.'));
+const bookingOpen = (req, _res, next) => {
+  // A trial that has ended or been blocked takes no new online bookings.
+  const t = req.clinic?.trial;
+  if (t && ['expired', 'blocked'].includes(effectiveStatus(t))) return next(new HttpError(403, 'Online booking is closed. Please call the clinic.'));
+  return req.settings.modules.appointments && req.settings.operations.bookingEnabled ? next() : next(new HttpError(403, 'Online booking is closed. Please call the clinic.'));
+};
 
 const phone = z.string().trim().transform((v) => v.replace(/[^\d+]/g, '')).pipe(z.string().regex(/^(\+92|0092|92|0)?3\d{9}$/, 'Enter a valid mobile number'));
 const honeypot = z.string().max(0).optional(); // must stay empty

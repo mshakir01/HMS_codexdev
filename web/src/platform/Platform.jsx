@@ -97,7 +97,7 @@ export function SuperAdminLogin() {
 }
 
 /* ---------------- layout ---------------- */
-function PlatformLayout({ title, sub, actions, children }) {
+export function PlatformLayout({ title, sub, actions, children }) {
   const { user, logout } = useAuth();
   const { fullPath, navigate } = useRouter();
   const [menu, setMenu] = useState(false);
@@ -109,6 +109,7 @@ function PlatformLayout({ title, sub, actions, children }) {
     [`${SA}/dashboard`, 'Dashboard', 'today'],
     [`${SA}/clinics`, 'Clinics', 'clinics'],
     [`${SA}/clinics/new`, 'Create clinic', 'plus'],
+    [`${SA}/trials`, 'Trials', 'clock'],
     [`${SA}/activity`, 'Platform log', 'activity'],
     [`${SA}/account`, 'My account', 'account'],
   ];

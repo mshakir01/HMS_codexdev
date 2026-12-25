@@ -7,6 +7,7 @@ import { PortalPage } from './Portal.jsx';
 import { pkr, ymd, addDays, fmtDay, initials } from '../lib/format.js';
 import { Icon, ICONS } from '../components/ui.jsx';
 import './site.css';
+import { PlatformSite } from '../platform/Marketing.jsx';
 
 /**
  * The public clinic website. Everything on it (name, colours, logo, banner, services, doctors,
@@ -29,7 +30,7 @@ export function SiteApp() {
     );
   }, []);
   if (state.loading) return <div className="app-loading">Loading…</div>;
-  if (state.status === 404) return <PlatformHome />;
+  if (state.status === 404) return <PlatformSite />;
   if (state.status === 503) return <Unavailable message={state.message} />;
   if (state.status !== undefined) return <Unavailable title="Something went wrong" message="The website couldn’t load. Please refresh the page." retry />;
   const { site } = state;
@@ -576,26 +577,3 @@ function Unavailable({ title = 'Temporarily unavailable', message, retry }) {
   );
 }
 
-/** The platform's own address: no clinic here. */
-function PlatformHome() {
-  const demo = import.meta.env.VITE_DEMO === 'true';
-  return (
-    <div className="site s-min">
-      <div className="s-card" style={{ maxWidth: 560 }}>
-        <span className="mark">H</span>
-        <h1>HMS</h1>
-        <p>Clinic websites and staff dashboards. Each clinic has its own address, branding and data.</p>
-        <Link to="/login" className="btn pri">
-          Clinic sign in
-        </Link>
-        {demo && (
-          <div className="stack" style={{ gap: 8, marginTop: 16 }}>
-            <b>Sample clinic websites</b>
-            <a href="?clinic=citycare#/">City Care Clinic</a>
-            <a href="?clinic=smiledental#/">Smile Dental Studio</a>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}

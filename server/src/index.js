@@ -1,6 +1,7 @@
 import { config } from './config.js';
 import { connectDb, disconnectDb } from './db.js';
 import { createApp } from './app.js';
+import { startTrialScheduler } from './services/trial.js';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,9 @@ try {
   console.error(`Could not connect to MongoDB at ${safeUri}\n  ${e.message}\nCheck MONGODB_URI (and, on Atlas, Network Access).`);
   process.exit(1);
 }
+
+// Free trials: reminders, expiry and deleting old trial data, every 10 minutes.
+startTrialScheduler();
 
 // Hosting without a terminal: SEED_ON_START=admin creates the Super Admin on first start;
 // SEED_ON_START=sample also loads the two demo clinics (staging only). Runs in the background

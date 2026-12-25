@@ -35,6 +35,9 @@ import notificationRoutes from './routes/notifications.js';
 import radiologyRoutes from './routes/radiology.js';
 import otRoutes from './routes/ot.js';
 import accountsRoutes from './routes/accounts.js';
+import signupRoutes from './routes/signup.js';
+import trialRoutes from './routes/trial.js';
+import platformTrialRoutes from './routes/platform-trials.js';
 
 export function createApp() {
   const app = express();
@@ -46,7 +49,8 @@ export function createApp() {
       contentSecurityPolicy: {
         directives: {
           'img-src': ["'self'", 'data:', 'blob:'],
-          'frame-src': ['https://www.google.com'], // Google Maps embed on clinic websites
+          'frame-src': ['https://www.google.com', 'https://challenges.cloudflare.com'], // Google Maps on clinic websites; Turnstile on trial sign-up
+          'script-src': ["'self'", 'https://challenges.cloudflare.com'],
           'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
           'font-src': ["'self'", 'https://fonts.gstatic.com', 'data:'],
           // Only force https in production; locally the app runs on http://localhost.
@@ -90,7 +94,11 @@ export function createApp() {
 
   // ---- Super Admin portal: its own sign-in, cookie and routes. Clinic accounts get 403. ----
   app.use('/api/super-admin/auth', platformAuth);
+  app.use('/api/super-admin', requireSuperAdminAuth, platformTrialRoutes);
   app.use('/api/super-admin', requireSuperAdminAuth, platformRoutes);
+
+  // ---- Free trial sign-up on the platform website (public). ----
+  app.use('/api/signup', signupRoutes);
 
   // ---- Clinic portal: clinic accounts only, always limited to their own clinic (req.db). ----
   app.use('/api/auth', authRoutes);
@@ -118,6 +126,7 @@ export function createApp() {
   app.use('/api/staff', staffRoutes);
   app.use('/api/search', searchRoutes);
   app.use('/api/settings', settingsRoutes);
+  app.use('/api/trial', trialRoutes);
   app.use('/api', catalogRoutes); // /doctors, /treatments
 
   app.use('/api', notFoundHandler);

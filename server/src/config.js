@@ -18,6 +18,15 @@ const schema = z.object({
   // WhatsApp / SMS: messages are POSTed as JSON to this gateway (your WhatsApp Business or SMS provider's webhook).
   NOTIFY_WEBHOOK_URL: z.string().url().optional(),
   NOTIFY_WEBHOOK_TOKEN: z.string().optional(),
+  // Email (trial codes and reminders) through an SMTP mailbox, e.g. Hostinger: smtp.hostinger.com, 465.
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().int().positive().default(465),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  MAIL_FROM: z.string().optional(), // e.g. "HMS <no-reply@codexdevs.tech>"; defaults to SMTP_USER
+  // Cloudflare Turnstile on the trial sign-up form.
+  TURNSTILE_SITE_KEY: z.string().optional(),
+  TURNSTILE_SECRET_KEY: z.string().optional(),
 });
 
 // Blank lines in .env (e.g. `ALLOW_CLINIC_OVERRIDE=`) mean "not set", not an empty value.

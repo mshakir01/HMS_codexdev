@@ -9,6 +9,7 @@ import { scopedDb } from '../tenancy/scoped.js';
 import { User, Activity, CLINIC_ROLES } from '../models/index.js';
 import { SUPER_ADMIN, ROLE_LABELS, permissionsFor } from '../auth/permissions.js';
 import { TENANT_MODELS } from '../tenancy/scoped.js';
+import { effectiveStatus } from '../services/trial.js';
 
 /* ---------- Sessions: one cookie per portal, so the two never mix ---------- */
 export const PORTALS = {
@@ -56,6 +57,25 @@ async function sessionUser(req, portal) {
 /** While a temporary password is in use, only these are allowed. */
 const MUST_CHANGE_ALLOWED = new Set(['/api/auth/me', '/api/auth/password', '/api/auth/logout', '/api/super-admin/auth/me', '/api/super-admin/auth/password', '/api/super-admin/auth/logout']);
 
+/** After a trial ends the account is read-only; these still work (sign-out, password, paying). */
+const TRIAL_READONLY_ALLOWED = new Set(['/api/auth/logout', '/api/auth/password', '/api/trial/payment', '/api/trial/guide/dismiss']);
+
+/**
+ * Free-trial rules for a clinic request: blocked trials are refused; an ended trial can read but
+ * not write; during a trial there is no data export and no bulk messaging.
+ */
+export function trialGuard(req, clinic) {
+  if (!clinic.trial) return;
+  const status = effectiveStatus(clinic.trial);
+  req.trialStatus = status;
+  if (status === 'blocked') throw new HttpError(403, 'This trial account has been blocked. Please contact support.', { code: 'trial_blocked' });
+  if (status === 'converted') return;
+  const p = req.originalUrl.split('?')[0];
+  if (/\.csv$/i.test(p) || /\/export(\/|$)/i.test(p)) throw new HttpError(403, 'Data export isn’t available during the free trial. Upgrade to export your data.', { code: 'trial_limit' });
+  if (req.method === 'POST' && p === '/api/notifications/reminders') throw new HttpError(403, 'Bulk WhatsApp and SMS messages aren’t available during the free trial.', { code: 'trial_limit' });
+  if (status === 'expired' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !TRIAL_READONLY_ALLOWED.has(p)) throw new HttpError(403, 'Your free trial has ended. Upgrade to add or change anything.', { code: 'trial_readonly' });
+}
+
 /** Clinic-specific request context: scoped database, settings and clinic-local time. */
 export async function attachClinic(req, clinicId) {
   const found = await findClinic({ id: String(clinicId) });
@@ -86,6 +106,7 @@ export async function requireClinicAuth(req, _res, next) {
     if (clinic.status === 'deleted') throw new HttpError(401, 'This clinic is closed.', { code: 'signin' });
     if (clinic.status !== 'active') throw new HttpError(403, 'This clinic is suspended. Please contact support.', { code: 'suspended' });
     if (req.site && String(req.site.clinic._id) !== req.clinicId) throw new HttpError(403, 'This account belongs to another clinic.', { code: 'other_clinic' });
+    trialGuard(req, clinic);
     // A temporary password must be changed before anything else.
     if (user.mustChangePassword && !MUST_CHANGE_ALLOWED.has(req.originalUrl.split('?')[0])) throw new HttpError(403, 'Change your temporary password first.', { code: 'password_change' });
     req.user = {

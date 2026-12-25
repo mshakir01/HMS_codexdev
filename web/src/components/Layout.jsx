@@ -5,6 +5,7 @@ import { api, qs } from '../lib/api.js';
 import { useDebounced } from '../lib/hooks.js';
 import { fmtDay, initials } from '../lib/format.js';
 import { Icon, ICONS } from './ui.jsx';
+import { TrialBanner, WelcomeGuide } from '../features/Trial.jsx';
 
 /**
  * [path, label, icon, permission needed, group]. The server already removes permissions for
@@ -165,7 +166,7 @@ export function Layout({ title, sub, children }) {
   const { user, brand, logout } = useAuth();
   const { counts, openBooking } = useUi();
   const { path, navigate } = useRouter();
-  const canBook = Boolean(user?.permissions?.includes('appointments.create'));
+  const canBook = Boolean(user?.permissions?.includes('appointments.create')) && user?.trial?.status !== 'expired';
   // Clinic admins get the full, grouped menu; other roles get a short, simple one.
   const simple = user?.role !== 'clinic_admin';
   const items = navFor(user)
@@ -176,6 +177,18 @@ export function Layout({ title, sub, children }) {
     navigate('~/login', { replace: true });
   };
   const [menu, setMenu] = useState(false);
+  // Welcome guide: opens by itself once per session for the owner until "Got it".
+  const trialAdmin = user?.role === 'clinic_admin' && user?.trial?.status === 'active';
+  const [guide, setGuide] = useState(() => {
+    if (!trialAdmin || user.trial.guideDismissed) return false;
+    try {
+      if (sessionStorage.getItem('hms-guide-shown')) return false;
+      sessionStorage.setItem('hms-guide-shown', '1');
+    } catch {
+      /* ignore */
+    }
+    return true;
+  });
 
   useEffect(() => {
     document.title = `${title} · ${brand?.name ?? 'HMS'}`;
@@ -252,7 +265,9 @@ export function Layout({ title, sub, children }) {
             </button>
           )}
         </header>
+        <TrialBanner onGuide={trialAdmin ? () => setGuide(true) : null} />
         <Notice />
+        {trialAdmin && <WelcomeGuide open={guide} onClose={() => setGuide(false)} />}
         {user?.mustChangePassword && (
           <div className="banner" style={{ margin: '16px max(3vw,16px) 0' }}>
             You are using a temporary password. <Link to="/account">Change it now</Link>.
